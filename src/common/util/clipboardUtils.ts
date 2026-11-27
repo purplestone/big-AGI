@@ -4,28 +4,75 @@ import { addSnackbar } from '../components/snackbar/useSnackbarsStore';
 import { Is, isBrowser } from './pwaUtils';
 
 
+/**
+ * Copies text to the clipboard. Tries the deprecated but permission-free `execCommand('copy')` path first: unlike the
+ * async Clipboard API it also works on insecure origins (plain-HTTP self-hosting) and needs no user permission. The
+ * Clipboard API stays as the fallback for browsers that refuse the synchronous copy (e.g. an await lost the gesture).
+ */
 export function copyToClipboard(text: string, typeLabel: string) {
   if (!isBrowser)
     return;
+
+  if (_copyTextWithExecCommand(text)) {
+    _showCopySnackbar(typeLabel);
+    return;
+  }
+
   if (!window.navigator.clipboard?.writeText) {
-    alert('Clipboard access is blocked. Please enable it in your browser settings.');
+    alert('Failed to copy to clipboard. Clipboard access is blocked or not supported in this browser.');
     return;
   }
   window.navigator.clipboard.writeText(text)
-    .then(() => {
-      addSnackbar({
-        key: 'copy-to-clipboard',
-        message: `${typeLabel} copied to clipboard`,
-        type: 'success',
-        closeButton: false,
-        overrides: {
-          autoHideDuration: 2000,
-        },
-      });
-    })
+    .then(() => _showCopySnackbar(typeLabel))
     .catch((err) => {
       alert(`Failed to copy to clipboard${err?.name ? ' (' + err.name + ')' : ''}.\n\n${err?.message || 'Unknown error, likely a permission issue.'}`);
     });
+}
+
+/**
+ * Synchronous copy through a temporary offscreen textarea. Restores the user's selection and focus afterwards.
+ * Returns false when the browser refuses the command (execCommand returns false or throws).
+ */
+function _copyTextWithExecCommand(text: string): boolean {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.readOnly = true; // no mobile keyboard
+  // off-screen, but still focusable and selectable (display:none would make select() a no-op)
+  textarea.style.cssText = 'position:fixed;top:0;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+  document.body.appendChild(textarea);
+
+  const selection = document.getSelection();
+  const previousRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  let copied = false;
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length); // iOS: select() alone focuses without selecting the contents
+    copied = document.execCommand('copy');
+  } catch (error) {
+    console.warn('[copyToClipboard] execCommand copy failed:', error);
+  } finally {
+    textarea.remove();
+    if (selection && previousRange) {
+      selection.removeAllRanges();
+      selection.addRange(previousRange);
+    }
+    previousFocus?.focus({ preventScroll: true });
+  }
+  return copied;
+}
+
+function _showCopySnackbar(typeLabel: string) {
+  addSnackbar({
+    key: 'copy-to-clipboard',
+    message: `${typeLabel} copied to clipboard`,
+    type: 'success',
+    closeButton: false,
+    overrides: {
+      autoHideDuration: 2000,
+    },
+  });
 }
 
 /**
