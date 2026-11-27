@@ -7,7 +7,7 @@ import type { Immutable } from '~/common/types/immutable.types';
 import type { MaybePromise } from '~/common/types/useful.types';
 import { AIVndAntInlineFilesPolicy, getVndAntInlineFiles, getVndGeminiVertexLinks } from '~/common/stores/store-ai';
 import { AudioPlayer } from '~/common/util/audio/AudioPlayer';
-import { DLLM, DLLMId, LLM_IF_GEM_Interactions, LLM_IF_HOTFIX_NoTemperature, LLM_IF_OAI_Responses, LLM_IF_Outputs_Audio, LLM_IF_Outputs_Image, LLM_IF_Outputs_NoText } from '~/common/stores/llms/llms.types';
+import { DLLM, DLLMId, LLM_IF_GEM_Interactions, LLM_IF_HOTFIX_NoTemperature, LLM_IF_OAI_Responses, LLM_IF_Outputs_Audio, LLM_IF_Outputs_Image, LLM_IF_Outputs_NoText, llmResponseTokensEffective } from '~/common/stores/llms/llms.types';
 import { DMessage, DMessageGenerator, createGeneratorAIX_AutoLabel } from '~/common/stores/chat/chat.message';
 import type { DMessageTerminalOutcome } from '~/common/stores/chat/chat.message.outcome';
 import { DMetricsChatGenerate_Lg, DMetricsChatGenerate_Md, metricsChatGenerateLgToMd, metricsComputeChatGenerateCostsMd, } from '~/common/stores/metrics/metrics.chatgenerate';
@@ -66,7 +66,9 @@ async function _loadCsfModuleOrThrow(): Promise<typeof import('./aix.client.dire
  */
 function _aixResolveLLMParametersForClient(llm: DLLM, clientOptions: Pick<AixClientOptions, 'llmUserParametersReplacement' | 'llmParamsWrite'> | undefined): DModelParameterValues {
   const llmParameters = getAllModelParameterValues(llm.initialParameters, clientOptions?.llmUserParametersReplacement ?? llm.userParameters);
-  return !clientOptions?.llmParamsWrite ? llmParameters : { ...llmParameters, ...clientOptions.llmParamsWrite, llmRef: llmParameters.llmRef }; // a per-call write never retargets the model
+  const resolvedParameters = !clientOptions?.llmParamsWrite ? llmParameters : { ...llmParameters, ...clientOptions.llmParamsWrite, llmRef: llmParameters.llmRef }; // a per-call write never retargets the model
+  // null means no app-imposed budget: omitted where max_tokens is optional, the model's ceiling where it is required
+  return { ...resolvedParameters, llmResponseTokens: llmResponseTokensEffective(llm, resolvedParameters) };
 }
 
 export function aixCreateModelFromLLMParameters(

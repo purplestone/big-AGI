@@ -135,6 +135,19 @@ export function getLLMMaxOutputTokens(llm: DLLM | null): DLLMMaxOutputTokens | u
 }
 
 /**
+ * The output-token budget to send: null means big-AGI imposes none. Anthropic's Messages API requires max_tokens
+ * (the server adapter falls back to 8192), so "no limit" resolves to the model's own ceiling there instead.
+ */
+export function llmResponseTokensEffective(llm: DLLM, values: DModelParameterValues): number | null {
+  const tokens = values.llmResponseTokens ?? null;
+  if (tokens !== null)
+    return tokens;
+  if (llm.vId === 'anthropic')
+    return getLLMMaxOutputTokens(llm) ?? null;
+  return null;
+}
+
+/**
  * Parse the model's editorial `pubDate` ('YYYYMMDD') into a Date, or null if missing/malformed.
  * Date is constructed at local midnight - pubDate is day-precision, no time component.
  */

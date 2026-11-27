@@ -1,6 +1,7 @@
 import * as React from 'react';
 
-import { Box, IconButton, Tooltip } from '@mui/joy';
+import { Box, Button, IconButton, Tooltip } from '@mui/joy';
+import AllInclusiveIcon from '@mui/icons-material/AllInclusive';
 import AutoModeIcon from '@mui/icons-material/AutoMode';
 import ClearIcon from '@mui/icons-material/Clear';
 import LocalFireDepartmentIcon from '@mui/icons-material/LocalFireDepartment';
@@ -431,17 +432,43 @@ export function LLMParametersEditor(props: {
       }
     />}
 
-    {llmResponseTokens === null || props.maxOutputTokens === null ? (
-      <InlineError error='Max Output Tokens: Token computations are disabled because this model does not declare the context window size.' />
+    {props.maxOutputTokens === null ? (
+      <>
+        <InlineError error='Max Output Tokens: Token computations are disabled because this model does not declare the context window size.' />
+        {llmResponseTokens !== null && (
+          // an inherited limit is still being sent: offer the only reachable way to turn it off
+          <Button size='sm' variant='plain' color='warning' onClick={() => onChangeParameter({ llmResponseTokens: null })} sx={{ alignSelf: 'flex-start' }}>
+            Remove limit
+          </Button>
+        )}
+      </>
     ) : !props.simplified && (
       <Box sx={{ mr: 1 }}>
         <FormSliderControl
           title={<span style={{ minWidth: 100 }}>Output Tokens</span>} ariaLabel='Model Max Tokens'
-          description='Max Size'
+          description={llmResponseTokens === null ? 'No limit' : 'Max Size'}
+          disabled={llmResponseTokens === null}
           min={256} max={props.maxOutputTokens} step={256} defaultValue={1024}
-          valueLabelDisplay={props.parameters?.llmResponseTokens !== undefined ? 'on' : 'auto'} // detect user-overridden or not
-          value={llmResponseTokens}
+          valueLabelDisplay={llmResponseTokens === null ? 'off' : props.parameters?.llmResponseTokens !== undefined ? 'on' : 'auto'} // detect user-overridden or not
+          value={llmResponseTokens ?? props.maxOutputTokens} // disabled: show full, never invent a number
           onChange={value => onChangeParameter({ llmResponseTokens: value })}
+          endAdornment={
+            <Tooltip arrow disableInteractive sx={{ p: 1 }} title={llmResponseTokens === null
+              ? 'Restore the model default limit'
+              : 'No limit - omit max_tokens, or use the model maximum where the API requires it'}>
+              <IconButton
+                aria-label='Toggle output token limit'
+                variant={llmResponseTokens === null ? 'soft' : 'plain'}
+                color={llmResponseTokens === null ? 'warning' : 'neutral'}
+                onClick={() => llmResponseTokens === null
+                  ? onRemoveParameter('llmResponseTokens')
+                  : onChangeParameter({ llmResponseTokens: null })}
+                sx={{ ml: 2 }}
+              >
+                <AllInclusiveIcon />
+              </IconButton>
+            </Tooltip>
+          }
         />
       </Box>
     )}

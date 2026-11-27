@@ -16,7 +16,7 @@ import { useAgiAttachmentPrompts } from '~/modules/aifn/agiattachmentprompts/use
 import { useBrowseCapability } from '~/modules/browse/store-module-browsing';
 
 import type { DComposerPendingPart } from '~/common/chat-overlay/store-perchat-composer_slice';
-import { getLLMContextTokens, LLM_IF_OAI_Vision } from '~/common/stores/llms/llms.types';
+import { getLLMContextTokens, LLM_IF_OAI_Vision, llmResponseTokensEffective } from '~/common/stores/llms/llms.types';
 import { llmChatPricing_multipliedFromParams } from '~/common/stores/llms/llms.pricing';
 import { AudioGenerator } from '~/common/util/audio/AudioGenerator';
 import { AudioPlayer } from '~/common/util/audio/AudioPlayer';
@@ -263,7 +263,7 @@ function Composer(props: {
     const llmParameters = getAllModelParameterValues(chatLLM.initialParameters, chatLLM.userParameters);
     return {
       tokenLimit: getLLMContextTokens(chatLLM) ?? 0,
-      tokensResponseMax: llmParameters.llmResponseTokens ?? 0, // if null, assume 0
+      tokensResponseMax: llmResponseTokensEffective(chatLLM, llmParameters) ?? 0, // null: no app-imposed budget
       tokenChatPricing: llmChatPricing_multipliedFromParams(chatLLM, llmParameters).pricing,
     };
   }, [chatLLM]);
