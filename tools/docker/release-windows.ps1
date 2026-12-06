@@ -150,4 +150,4 @@ if (-not $KeepStaging) { Remove-Item $stage -Recurse -Force }
 $sizeMb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host ''
 Write-Host "release: $zip ($sizeMb MB, build $buildId)"
-Write-Host ('next:    scp "' + $zip + '" user@server:/tmp/')
+Write-Host ('next:    scp "' + $zip + '" ./develop.zip')

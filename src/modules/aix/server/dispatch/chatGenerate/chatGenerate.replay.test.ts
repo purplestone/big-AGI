@@ -39,10 +39,11 @@ import { aixIssue, aixIssueFails, type DAixIssue, type DAixIssueCode } from '../
 import { aixIssuePresentation, aixIssueReplayText } from '../../../shared/aix.issues.policy';
 
 import type { AixDebugObject } from './chatGenerate.debug';
-import type { ChatGenerateDispatch, ChatGenerateParseFunction } from './chatGenerate.dispatch';
+import type { ChatGenerateDispatch, ChatGenerateDispatchNotice, ChatGenerateParseFunction } from './chatGenerate.dispatch';
 import { createAnthropicMessageParser, createAnthropicMessageParserNS } from './parsers/anthropic.parser';
 import { createBedrockConverseParserNS, createBedrockConverseStreamParser } from './parsers/bedrock-converse.parser';
 import { createEventStreamToSSETransform } from '../stream.demuxer.aws-eventstream';
+import { createDeepseekMessagesParser } from './parsers/deepseek.messages.parser';
 import { createGeminiGenerateContentResponseParser } from './parsers/gemini.parser';
 import { createGeminiInteractionsParserNS, createGeminiInteractionsParserSSE } from './parsers/gemini.interactions.parser';
 import { createOpenAIChatCompletionsChunkParser, createOpenAIChatCompletionsParserNS } from './parsers/openai.parser';
@@ -76,8 +77,9 @@ function missing(...files: string[]): string | false {
 /**
  * Runs one generation: each upstream request the chain makes is answered with the next response, in order.
  * Returns the particles the client would receive, and the request bodies the chain sent (the first is `requestBody`).
+ * `notices`: what the request leaves out, as an adapter would state it on its dispatch.
  */
-async function replay(responses: string[], streaming: boolean, createParser: () => ChatGenerateParseFunction, requestBody: object = {}): Promise<{ particles: Op[], requestBodies: any[] }> {
+async function replay(responses: (string | ReadableStream<Uint8Array>)[], streaming: boolean, createParser: () => ChatGenerateParseFunction, requestBody: object = {}, notices?: ChatGenerateDispatchNotice[], retried = false): Promise<{ particles: Op[], requestBodies: any[] }> {
   const particles: Op[] = [];
   const requestBodies: any[] = [];
   const dispatchCreator = async (): Promise<ChatGenerateDispatch> => {
@@ -85,10 +87,12 @@ async function replay(responses: string[], streaming: boolean, createParser: () 
       request: { url: 'https://capture.invalid', method: 'POST', headers: {}, body: structuredClone(requestBody) },
       demuxerFormat: streaming ? 'fast-sse' : null,
       chatGenerateParse: createParser(),
+      ...(notices && { notices: structuredClone(notices) }),
       customConnect: async () => {
         // read the body at connect time: a continuation mutates it after this creator returns
         requestBodies.push('body' in dispatch.request ? dispatch.request.body : undefined);
-        const response = responses[requestBodies.length - 1];
+        // a retried capture is the vendor's answer to every attempt: the retry gets what the first request got
+        const response = responses[retried ? Math.min(requestBodies.length, responses.length) - 1 : requestBodies.length - 1];
         assert.ok(response !== undefined, `the chain made request #${requestBodies.length}, with ${responses.length} response(s) to replay`);
         return new Response(response);
       },
@@ -99,10 +103,14 @@ async function replay(responses: string[], streaming: boolean, createParser: () 
   // the chain logs issues and dev notes as it goes: keep the test output to the results
   const { log, warn } = console;
   console.log = console.warn = () => undefined;
+  // the operation retrier waits between attempts (up to a minute in all): no wait here
+  const { setTimeout: realSetTimeout } = globalThis;
+  if (retried) globalThis.setTimeout = ((handler: () => void) => setImmediate(handler)) as unknown as typeof setTimeout;
   try {
     for await (const op of executeChatGenerateWithContinuation(dispatchCreator, new AbortController().signal, _d))
       particles.push(structuredClone(op)); // a snapshot: the metrics particle carries the transmitter's live object
   } finally {
+    globalThis.setTimeout = realSetTimeout;
     console.log = log;
     console.warn = warn;
   }
@@ -256,32 +264,40 @@ const responsesApi = (rspVendor: AixWire_Vendors.RspVendor): VendorReplay => ({
     .filter((item: any) => item.type === 'function_call').map((item: any) => callKey(item.name, item.arguments)),
 });
 
+const anthropicMessages: VendorReplay = {
+  parser: streaming => streaming ? createAnthropicMessageParser() : createAnthropicMessageParserNS(),
+  answerText: (payloads, streaming) => streaming
+    ? payloads.filter(event => event.type === 'content_block_delta' && event.delta?.type === 'text_delta').map(event => event.delta.text).join('')
+    : payloads[0].content.filter((block: any) => block.type === 'text').map((block: any) => block.text).join(''),
+  usage: (payloads, streaming) => {
+    // streaming: the start carries the input side, the last delta the final counts
+    const usage = streaming
+      ? { ...payloads.find(event => event.type === 'message_start')?.message?.usage, ...payloads.filter(event => event.type === 'message_delta').at(-1)?.usage }
+      : payloads[0].usage;
+    return usage?.output_tokens === undefined ? undefined
+      : { input: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0), output: usage.output_tokens };
+  },
+  errors: payloads => payloads.filter(event => event.type === 'error').map(event => event.error?.message).filter(Boolean),
+  reasoningText: (payloads, streaming) => streaming
+    ? payloads.filter(event => event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta').map(event => event.delta.thinking).join('')
+    : payloads[0].content.filter((block: any) => block.type === 'thinking').map((block: any) => block.thinking).join(''),
+  calls: (payloads, streaming) => {
+    if (!streaming) return payloads[0].content.filter((block: any) => block.type === 'tool_use').map((block: any) => callKey(block.name, block.input));
+    const calls = new Map<number, { name: string, args: string }>(); // by block index: the arguments stream as partial JSON
+    for (const event of payloads)
+      if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') calls.set(event.index, { name: event.content_block.name, args: '' });
+      else if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta' && calls.has(event.index)) calls.get(event.index)!.args += event.delta.partial_json;
+    return [...calls.values()].map(call => callKey(call.name, call.args));
+  },
+};
+
 const VENDORS: Record<string, VendorReplay> = {
-  anthropic: {
-    parser: streaming => streaming ? createAnthropicMessageParser() : createAnthropicMessageParserNS(),
-    answerText: (payloads, streaming) => streaming
-      ? payloads.filter(event => event.type === 'content_block_delta' && event.delta?.type === 'text_delta').map(event => event.delta.text).join('')
-      : payloads[0].content.filter((block: any) => block.type === 'text').map((block: any) => block.text).join(''),
-    usage: (payloads, streaming) => {
-      // streaming: the start carries the input side, the last delta the final counts
-      const usage = streaming
-        ? { ...payloads.find(event => event.type === 'message_start')?.message?.usage, ...payloads.filter(event => event.type === 'message_delta').at(-1)?.usage }
-        : payloads[0].usage;
-      return usage?.output_tokens === undefined ? undefined
-        : { input: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0), output: usage.output_tokens };
-    },
-    errors: payloads => payloads.filter(event => event.type === 'error').map(event => event.error?.message).filter(Boolean),
-    reasoningText: (payloads, streaming) => streaming
-      ? payloads.filter(event => event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta').map(event => event.delta.thinking).join('')
-      : payloads[0].content.filter((block: any) => block.type === 'thinking').map((block: any) => block.thinking).join(''),
-    calls: (payloads, streaming) => {
-      if (!streaming) return payloads[0].content.filter((block: any) => block.type === 'tool_use').map((block: any) => callKey(block.name, block.input));
-      const calls = new Map<number, { name: string, args: string }>(); // by block index: the arguments stream as partial JSON
-      for (const event of payloads)
-        if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') calls.set(event.index, { name: event.content_block.name, args: '' });
-        else if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta' && calls.has(event.index)) calls.get(event.index)!.args += event.delta.partial_json;
-      return [...calls.values()].map(call => callKey(call.name, call.args));
-    },
+  anthropic: anthropicMessages,
+  // Anthropic's wire, read the same way; its own parser; and an error DeepSeek also sends with no event name and no `type`
+  deepseek: {
+    ...anthropicMessages,
+    parser: streaming => createDeepseekMessagesParser(streaming),
+    errors: payloads => payloads.filter(event => event.error && (event.type === 'error' || event.type === undefined)).map(event => event.error.message).filter(Boolean),
   },
   openai: responsesApi('openai'),
   xai: responsesApi('xai'),
@@ -331,7 +347,7 @@ const vendorOf = (file: string) => VENDORS[file.split('/')[0]];
 /** Replays one capture alone, with its vendor's parser */
 async function replayCapture(file: string): Promise<Op[]> {
   const streaming = isStream(file);
-  return (await replay([capture(file)], streaming, () => vendorOf(file).parser(streaming, file))).particles;
+  return (await replay([capture(file)], streaming, () => vendorOf(file).parser(streaming, file), {}, undefined, endingOf(file)?.retried)).particles;
 }
 
 type Counts = Pick<AixWire_Particles.CGSelectMetrics, 'nWebSearch' | 'nWebFetch' | 'nCodeExec'>;
@@ -377,6 +393,8 @@ type Ending = {
   alsoSays?: RegExp,
   /** set when the chain does not do this yet: what it does today */
   notYet?: string,
+  /** the chain retries this response before it gives up: the capture answers every attempt, and the retry is asserted */
+  retried?: true,
   files: string[],
 };
 
@@ -454,6 +472,13 @@ const ENDINGS: Ending[] = [
     ],
   },
   {
+    // #1211. OpenAI sends it only while flex capacity is short, never on request: taken from a burst of 20, 11 of them refused
+    // (the capture's note). `error` then a failed response, before any output; both carry headers retry-after: 300
+    ending: 'refused by the flex tier, out of capacity, before any output: retried, then the message fails with the vendor\'s words',
+    stop: FAILED, says: /^flex_unavailable Flex processing is temporarily unavailable\. Please try again later or use standard processing\./, retried: true,
+    files: ['openai/gpt-6-luna-pro_flex-unavailable_error-then-failed.sse'],
+  },
+  {
     // #1288. Both captures are the container stream above, cut by hand after its error event: at the event boundary, and
     // 160 bytes into the next event. Two observations: what the vendor said, and that the stream closed with no final event
     ending: 'failed by the vendor inside the stream, when the stream ends right after the error #1288',
@@ -506,6 +531,20 @@ const ENDINGS: Ending[] = [
     notYet: 'only the usage tells (255,994 of 256,000 tokens) and it is not read: the answer ends ok',
     files: ['xai/grok-build-0.1_context-window-cut_ends-completed.sse'],
   },
+  {
+    // Synthetic: the frame DeepSeek documents for a generation that does not start in time, after a real stream's first
+    // event. It has no event name and no `type`, and the vendor closes after it. The message text is ours (not documented)
+    ending: 'DeepSeek gave up before generating: its frame with no event name ends the message as failed, with its words',
+    stop: FAILED, says: /Timed out waiting for the generation to start/,
+    files: ['deepseek/deepseek-flash_start-timeout_bare-error-frame_synthetic.sse'],
+  },
+  {
+    // Synthetic: a real stream's first event, then its ping 12 times and no end. Rebuilds the stream seen on 2026-11-25
+    // (1 in about 4,400), which pinged every 15 seconds for as long as the client stayed. The vendor says nothing: the words are ours
+    ending: 'a DeepSeek stream that only pings is ended, as failed: nothing else would end it',
+    stop: FAILED, says: /No content for 2 minutes, keep-alive pings only/,
+    files: ['deepseek/deepseek-flash_stalled_pings-only_synthetic.sse'],
+  },
 ];
 
 const endingOf = (file: string) => ENDINGS.find(ending => ending.files.includes(file));
@@ -531,7 +570,7 @@ async function replayGeneration(file: string) {
   const requestFile = file.replace(/\.(sse|json)$/, '.req.json');
   const savedRequest = existsSync(CAPTURES + requestFile) ? JSON.parse(capture(requestFile)) : {};
 
-  const { particles } = await replay(responses, streaming, () => vendor.parser(streaming, file), 'body' in savedRequest ? savedRequest.body ?? {} : savedRequest);
+  const { particles } = await replay(responses, streaming, () => vendor.parser(streaming, file), 'body' in savedRequest ? savedRequest.body ?? {} : savedRequest, undefined, endingOf(file)?.retried);
   const payloads: any[][] = responses.map(response => streaming ? sseData(response) : [JSON.parse(response)]);
   return { file, vendor, streaming, particles, payloads };
 }
@@ -806,7 +845,7 @@ describe('all captures: through the client', () => {
 
 describe('unclean endings', () => {
 
-  for (const { ending, stop, says, alsoSays, notYet, files } of ENDINGS) {
+  for (const { ending, stop, says, alsoSays, notYet, retried, files } of ENDINGS) {
     const present = files.filter(file => existsSync(CAPTURES + file));
     test(`${ending} (${[...new Set(present.map(file => file.split('/')[0]))].join(', ')}: ${present.length})`, { skip: present.length ? false : 'captures not found' }, unlessNotYet(notYet, () => eachCapture(present, async file => {
       const particles = await replayCapture(file);
@@ -822,6 +861,8 @@ describe('unclean endings', () => {
         assert.equal(stopReason, stop);
       const said = explanations(particles);
       assert.deepEqual(chainFailures(particles, 'failing'), [], 'the chain failed on the response');
+      if (retried)
+        assert.ok(particles.some(op => isControl('aix-retry-reset')(op) && op.rScope === 'srv-op'), 'the response was not retried');
       if (says === null)
         assert.deepEqual(said, []);
       else if (says)
@@ -888,6 +929,17 @@ describe('Anthropic Messages', () => {
     assert.equal(metrics.nWebFetch, sum(usage => usage.server_tool_use.web_fetch_requests));
   });
 
+  test('a notice the request carries is sent once, before any content, though the paused turn makes a second request', { skip: missing(PAUSE_1, PAUSE_1_REQUEST, PAUSE_2) }, async () => {
+    const notice: ChatGenerateDispatchNotice = { p: 'vnt', nt: 'input-transform', itt: 'tools-dropped', tools: ['web_search'], level: 'warn', text: 'Web search was not sent' };
+    const { particles, requestBodies } = await replay([capture(PAUSE_1), capture(PAUSE_2)], false, createAnthropicMessageParserNS, JSON.parse(capture(PAUSE_1_REQUEST)).body, [notice]);
+
+    assert.equal(requestBodies.length, 2, 'the pause is continued with one more request');
+    const told = particles.filter(isPart('vnt')).filter(op => op.nt === 'input-transform' && op.itt === 'tools-dropped');
+    assert.deepEqual(told, [notice], 'told once, as stated');
+    const firstPart = particles.find(op => 'p' in op && op.p !== '❤');
+    assert.deepEqual(firstPart, notice, 'before any content');
+  });
+
   test('pause_turn continuation: the next request keeps the container Skills and sends the hosted calls back as received', { skip: missing(PAUSE_1, PAUSE_1_REQUEST, PAUSE_2) }, async () => {
     const paused = JSON.parse(capture(PAUSE_1));
     const request = JSON.parse(capture(PAUSE_1_REQUEST)).body;
@@ -950,7 +1002,7 @@ describe('Anthropic Messages', () => {
       assert.equal(added.length, adds, 'the capture: blocks the continuation lists and the first response did not');
       const { particles } = await replay([capture(`${DROPS_PAUSED}_1-initial.sse`), capture(continuation)], true, createAnthropicMessageParser, JSON.parse(capture(`${DROPS_PAUSED}_1-initial.req.json`)).body);
 
-      const shown = particles.filter(isPart('vnt')).filter((notice): notice is Extract<typeof notice, { nt: 'input-transform' }> => notice.nt === 'input-transform');
+      const shown = particles.filter(isPart('vnt')).filter((notice): notice is Extract<typeof notice, { itt: 'thinking-dropped' }> => notice.nt === 'input-transform' && notice.itt === 'thinking-dropped');
       assert.deepEqual(shown.map(notice => notice.level), added.length ? [undefined, 'warn'] : [undefined]);
       assert.deepEqual(shown[0].paths, first);
       for (const path of added)
@@ -1149,6 +1201,129 @@ describe('Anthropic Messages', () => {
     });
 
   });
+
+});
+
+
+// --- DeepSeek ---
+
+describe('DeepSeek Messages', () => {
+
+  const THINKING_CALL = 'deepseek/deepseek-flash_thinking+function-call.sse';
+
+  test('a thinking signature is not handed to the client: here it is a UUID that signs nothing, and it would be stored and replayed as a signature', { skip: missing(THINKING_CALL) }, async () => {
+    const signatures: string[] = sseData(capture(THINKING_CALL)).filter(event => event.delta?.type === 'signature_delta').map(event => event.delta.signature);
+    assert.ok(signatures.length, 'the capture carries no signature');
+
+    const particles = await replayCapture(THINKING_CALL);
+    assert.deepEqual(particles.filter(isPart('trs')), []);
+    assert.deepEqual(signatures.filter(signature => JSON.stringify(particles).includes(signature)), []);
+  });
+
+  // The rule is the wire's, so Anthropic's captures are held to it too. Without a stored signature nothing else keeps the
+  // thinking of two steps apart: the client joins unsigned reasoning into the block before it
+  test('each thinking block opens its own reasoning', async () => {
+    const files = [...capturesOf('deepseek'), ...capturesOf('anthropic')].filter(file => !/_\d+-continuation\./.test(file));
+    await overCaptures(files, g => {
+      const blocks = g.payloads.flat().flatMap(payload => g.streaming ? (payload.type === 'content_block_start' ? [payload.content_block] : []) : (payload.content ?? []))
+        .filter((block: any) => block.type === 'thinking').length;
+      if (!blocks) return false;
+      assert.equal(g.particles.filter(isPart('tr_')).filter(op => op.restart).length, blocks);
+    });
+  });
+
+  test('pings in a row end the stream at the 8th: 7, then content, is read to its end', { skip: missing(THINKING_CALL) }, async () => {
+    const events = capture(THINKING_CALL).split('\n\n').filter(Boolean).map(event => event + '\n\n');
+    const ping = events.find(event => event.startsWith('event: ping'))!;
+    const slow = [events[0], ping.repeat(7), ...events.slice(1)].join('');
+
+    const { particles } = await replay([slow], true, () => createDeepseekMessagesParser(true));
+    assert.deepEqual(explanations(particles), []);
+    assert.equal(theEnd(particles).tokenStopReason, 'ok-tool_invocations');
+  });
+
+  // The stalled stream never closes: once we end it, nothing reads its body. In the browser (CSF) no function teardown
+  // closes it either, so the connection would stay open, pinging, until the page goes
+  const STALLED = 'deepseek/deepseek-flash_stalled_pings-only_synthetic.sse';
+
+  test('a stream we stop reading is released: its body is cancelled, not left open', { skip: missing(STALLED) }, async () => {
+    let cancelled = false;
+    const neverCloses = new ReadableStream<Uint8Array>({
+      start: controller => controller.enqueue(new TextEncoder().encode(capture(STALLED))),
+      cancel: () => void (cancelled = true),
+    });
+
+    const { particles } = await replay([neverCloses], true, () => createDeepseekMessagesParser(true));
+    theEnd(particles);
+    assert.ok(cancelled, 'the vendor\'s stream is still open');
+  });
+
+  // The web tools (deepseek_web_search, deepseek_read_url). The deep search is a battery run, sent by hand, of 3 searches,
+  // 3 pages opened at once and 3 more one by one, and one text found in a page; the others were sent by the adapter.
+  // The image search request carried a photo, masked in its .req.json.
+  const DEEP = 'deepseek/deepseek-flash_deep-search_parallel-pages+find-in-page.sse';
+  const QUICK_NS = 'deepseek/deepseek-flash_quick-search_nonstream.json';
+  const LINKS = 'deepseek/deepseek-flash_read-url_2-links.sse';
+  const LINK_FAILS = 'deepseek/deepseek-flash_read-url_not-accessible.sse';
+  const BY_IMAGE = 'deepseek/deepseek-flash_image-search.sse';
+  const WEB_TOOLS = [DEEP, QUICK_NS, LINKS, LINK_FAILS, BY_IMAGE];
+  // the standard `web_search`, sent next to a client tool: Anthropic's own blocks, and the client call arrives before the search
+  const STANDARD_AND_CALL = 'deepseek/deepseek-flash_standard-search+function-call.sse';
+
+  // what counts: the result blocks of each kind, failed ones included (usage.server_tool_use, web_search_requests and web_fetch_requests)
+  hostedToolCounts([
+    [DEEP, { nWebSearch: 3, nWebFetch: 7 }, 'a deep search: 3 searches, 6 pages opened, 1 text found in a page'],
+    [QUICK_NS, { nWebSearch: 1 }, 'a quick search: 1 search of 3 queries'],
+    [LINKS, { nWebFetch: 2 }, '2 links read'],
+    [LINK_FAILS, { nWebFetch: 1 }, '1 link that could not be read'],
+    [BY_IMAGE, { nWebSearch: 1 }, '1 search by image'],
+    [STANDARD_AND_CALL, { nWebSearch: 1 }, 'the standard search, with a client call in the same message'],
+  ]);
+
+  /** The blocks the vendor sent, whole: a web tool's call and its result each arrive complete */
+  const blocksSent = (g: Generation): any[] => g.streaming ? g.payloads.flat().filter(event => event.type === 'content_block_start').map(event => event.content_block) : g.payloads[0][0].content;
+
+  test('every web tool call is shown under its id with what it looks for, and its result closes it: done, or failed for a link that cannot be read', { skip: missing(...WEB_TOOLS) }, () => overCaptures(WEB_TOOLS, g => {
+    const blocks = blocksSent(g);
+    const calls = blocks.filter(block => block.type === 'server_tool_use');
+    assert.ok(calls.length, 'the capture has no web tool call');
+
+    for (const call of calls) {
+      const shown = g.particles.filter(isPart('vp')).filter(op => op.opId === call.id);
+      const lookedFor: string[] = [...(call.input.queries ?? []), call.input.action === 'find_in_page' ? call.input.pattern : call.input.url].filter(Boolean);
+      for (const what of lookedFor)
+        assert.ok(shown[0]?.iTexts?.some(text => text.includes(what)), `${call.input.action} ${call.id}: ${what} is not shown`);
+
+      const result = blocks.find(block => block.tool_use_id === call.id);
+      assert.ok(result, `${call.id}: the capture has no result for it`);
+      const failed = result.type === 'web_fetch_tool_result' ? result.content.type !== 'web_fetch_result' : !Array.isArray(result.content) || result.content[0]?.type === 'web_search_tool_result_error';
+      assert.equal(shown.at(-1)?.state, failed ? 'error' : 'done', `${call.input.action} ${call.id}`);
+    }
+    // each is a web operation, and none is left to the parser's line for a tool it does not know
+    assert.deepEqual(g.particles.filter(isPart('vp')).filter(op => op.mot !== 'search-web' || op.text.includes('deepseek_')), []);
+  }));
+
+  test('a client call that arrives next to a standard search is handed over, the search is shown and closed, and the message stops for the call', { skip: missing(STANDARD_AND_CALL) }, async () => {
+    const sent = sseData(capture(STANDARD_AND_CALL)).filter(event => event.type === 'content_block_start').map(event => event.content_block);
+    const clientCalls = sent.filter(block => block.type === 'tool_use');
+    const search = sent.find(block => block.type === 'server_tool_use');
+    assert.ok(clientCalls.length && search?.name === 'web_search', 'the capture has no client call next to a standard search');
+
+    const particles = await replayCapture(STANDARD_AND_CALL);
+    assert.deepEqual(particles.filter(isPart('fci')).map(call => [call.id, call.name]), clientCalls.map(call => [call.id, call.name]));
+    const shown = particles.filter(isPart('vp')).filter(op => op.opId === search.id);
+    assert.deepEqual([shown[0]?.mot, shown.at(-1)?.state], ['search-web', 'done']);
+    assert.equal(theEnd(particles).tokenStopReason, 'ok-tool_invocations');
+  });
+
+  test('every source the answer cites reaches the client', { skip: missing(...WEB_TOOLS) }, () => overCaptures(WEB_TOOLS, g => {
+    const cited: string[] = g.streaming
+      ? g.payloads.flat().filter(event => event.delta?.type === 'citations_delta').map(event => event.delta.citation.url)
+      : g.payloads[0][0].content.flatMap((block: any) => block.citations ?? []).map((citation: any) => citation.url);
+    if (!cited.length) return false;
+    const received = g.particles.filter(isPart('urlc')).map(op => op.url);
+    assert.deepEqual([...new Set(cited)].filter(url => !received.includes(url)), []);
+  }));
 
 });
 

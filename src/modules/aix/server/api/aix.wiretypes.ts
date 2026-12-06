@@ -506,8 +506,12 @@ export namespace AixWire_API {
   export const Model_schema = z.object({
     id: z.string(),
     acceptsOutputs: z.array(z.enum(['text', 'image', 'audio'])),
-    temperature: z.number().min(0).max(2).optional()
-      .nullable(), // [Deepseek, 2025-01-20] temperature unsupported, so we use 'null' to omit it from the request
+    /**
+     * A number is the temperature to send; an adapter may still drop it (thinking on, a top_p in its place).
+     * Absent (none is set) and `null` (the client found the model to take none) both mean none is given: adapters
+     * treat the two alike and both stay accepted here, as clients send either.
+     */
+    temperature: z.number().min(0).max(2).optional().nullable(), // null: the model takes none; absent: none is set
     maxTokens: z.number().min(1).optional(),
     topP: z.number().min(0).max(1).optional(),
     forceNoStream: z.boolean().optional(),
@@ -570,6 +574,10 @@ export namespace AixWire_API {
 
     // Bedrock
     vndBedrockAPI: z.enum(['converse', 'invoke-anthropic', 'mantle', 'mantle-responses']).optional(),
+
+    // DeepSeek - the web tools of its Messages wire
+    vndDeepseekReadUrl: z.enum(['auto']).optional(),
+    vndDeepseekWebSearch: z.enum(['auto']).optional(),
 
     // Gemini
     vndGeminiAPI: z.enum(['interactions-agent']).optional(), // opt-in per-model API dialect; unset = generateContent
@@ -889,6 +897,7 @@ export namespace AixWire_Particles {
      */
     | { p: 'vnt', text: string, detail?: string, level?: 'warn' } & ( // `level` 'warn': the sender judged this notice unexpected (e.g. a reasoning reset inside a paused turn); default is informational
       | { nt: 'input-transform', itt: 'thinking-dropped', cause: 'prefix-changed' | 'model-switch' | (string & {}), reason: string, paths: string[] } // the server rewrote our request: dropped replayed thinking blocks, one particle per vendor reason; `cause` normalizes `reason` (open set), `paths` are wire locations. 'prefix-changed' is deliberately unspecific: the vendor's 'prefix_binding_mismatch' covers system/tools/message edits alike and doesn't say which - don't narrow it to "history edited" in copy, that's provably wrong for tool/system changes. client-side log for now
+      | { nt: 'input-transform', itt: 'tools-dropped', tools: string[] } // our adapter left out tools the user turned on, which this model or API cannot take with the rest of the request; `tools` as the request names them. Sent by the dispatch (ChatGenerateDispatch.notices), before any content
       | { nt: 'hres-discarded', kind: 'vnd.ant.file', fileId: string, filename?: string } // a provider-hosted file deleted by the Save policy without embedding; it may still exist in the model's sandbox
       | { nt: 'flow-cont', kind: 'vnd.ant.pause_turn', turn: number } // the generation continued in a new upstream request at this point (hosted-tool loop paused itself); rendered as a divider, `turn` is the 1-based continuation count
       )

@@ -4,6 +4,8 @@
 
 Every failure of a chat generation is one record, `DAixIssue`, built once by the layer that sees it, sent in an `aix-issue` particle or built by the client, stored as a message part `{ pt: 'aix.issue', issue }`. Outcome, presentation, retry and replay derive from it; `effect` is the one stored decision. Code: `src/modules/aix/shared/aix.issues.ts` (record, codes, texts, builder, predicates; import-free), `aix.issues.policy.ts` (policy, presentation, replay text).
 
+To make any of these failures happen on demand, with the real code in between, and read what is stored: `tools/develop/aix-failure-simulator` (its README is the manual: where each failure is reproduced, the steps, the commands).
+
 ## Record
 
 | Field | Holds |
@@ -128,6 +130,7 @@ On every user's disk, no migration: these stand.
 - An in-band error ends the read on every host; rejected: reading on for OpenRouter's usage (a stalled upstream keeps it open)
 - Outcome fallback: the last content fragment; rejected: any failed issue fails (joined messages, Beam 'Use all', would read failed)
 - Odd input is a void notice; rejected: a non-failing `aix-unknown` (claims a failure nobody saw)
+- A request that leaves out a tool the user turned on is a warn notice (`input-transform`, `tools-dropped`) the dispatch carries, sent before any content, once per message; rejected: a non-failing issue (nothing failed, and every issue reader would have to skip it), a new notice kind (a stored value for what `input-transform` already is: the request that reached the model is not the one the user set)
 
 ## Limits accepted
 
@@ -142,7 +145,7 @@ On every user's disk, no migration: these stand.
 - `ChatGenerateTransmitter.test.ts`: transmitter rules, end nets, 4,000 seeded call sequences, wrapper failures, `onReadEnd`
 - `chatGenerate.replay.test.ts`: captures through parsers and transmitter (end nets only as listed in `END_NETS_EXPECTED`, empty), then the client readers
 - `chat.issues.readers.test.ts`: readers, load repair; `ContentReassembler.issues.test.ts`: client doors and rules; `aix.issues.chain.test.ts`: stubbed `fetch` through the real executor chain and reassembler, both runtimes, Stop
-- `tools/develop/aix-issues-lab/`: a mock service, one failure per scenario; `tools/develop/swc-minify-check/`: the outcome cases
+- `tools/develop/aix-failure-simulator/` (start at its README): any failure on demand over real HTTP: a service that answers as the vendors do (every capture is a model, plus hand-built answers), a relay that breaks our server's hop, one defect vocabulary for both, a driver whose rows compare two trees; `tools/develop/swc-minify-check/`: the outcome cases
 
 ## Vendor facts
 
@@ -166,7 +169,9 @@ Measured; a hypothesis says so.
 - Codes: a service's HTML page is `dispatch-cutoff` streaming, `dispatch-parse` non-streaming; server audio conversion fails the read, client media is `lost`; WebKit `cancelled`/`TimeoutError` on the relay are `aix-unknown`; abort-shaped throws unmeasured on Safari, suspended tabs; codes outside chat generation, `alx-*`, `tool-*`, `agent-*`; `relay` names gateways in some comments
 - Companion and client-transform failures are logged only; unknown vendor values throw in development (`dispatch-parse`), warn in production
 - No function-call guard: an issue between argument chunks closes the call, the next chunk fails as `dispatch-parse` (no capture shows it). A client record can split a reasoning text from its signature, or a call from its chunks
-- OpenRouter's usage after an in-band error is unread (needs a bounded wait); the dispatch reader is never cancelled on a parse failure, a signal or a consumer `return()`; no end guard in the reassembler; `terminationReason` could leave the end particle
+- OpenRouter's usage after an in-band error is unread (needs a bounded wait); no end guard in the reassembler; `terminationReason` could leave the end particle
+- A stream that states its finish, then neither ends nor closes, is read until Stop or the function's limit (reproduced with a mock: Chat Completions, a finish reason and no `[DONE]`). Only the DeepSeek Messages parser ends a stall; the executor cancels the upstream body once the read has ended, not before
+- Server log: a warning means a request we generated may be wrong. Custom OpenAI hosts never warn at the connect, yet their in-band errors do: one ceiling for both is undecided. `upstream_error` logs, though a relay uses it for any upstream failure. The connect retrier writes three lines per attempt; the issue line prints an empty `causeCode` and `httpStatus`
 - From code review, not reproduced: `_hasTRPCErrorEnvelope` (`trpc.client.ts`) tests for `application/json`, and tRPC's own non-2xx answers may not carry it, so they would read `relay-http`; the load repair runs in `onRehydrateStorage`, after the store's first `set`, so a malformed stored record could reach a reader first; an operation retry leaves the continuation wrapper's `failedSent` and `stats.lastIssue` set; an `ii` particle with no data throws inside the catch of `onAppendInlineImage` and fails as `aix-unknown`; a failing end with no failed record (not sent by the server) stores no explanation
 - Asked on #1211: retry by itself an empty reply that ended early, within the retry window above; keep a failed reply with partial text out of Beam merges (`fragmentsHaveMergeableContent` asks only for content)
 - `dispatch-parse` details carry zod `prettifyError` symbols (non-ASCII); the scrub needs 16 or more chars after `sk-`
@@ -176,3 +181,4 @@ Measured; a hypothesis says so.
 - Bedrock: an Invoke exception frame throws in the Anthropic parser (`dispatch-parse`; P53 in [AIX-ingestion.md](../AIX-ingestion.md)); an unknown Converse `stopReason` ends `model-unfinished` with no cause code; `:error-code`/`:error-message` unconfirmed live
 - Gemini: a SAFETY stop's detail lists every non-negligible rating, `blocked` aside, and replays; the 2.x intermediate STOP drops the rest. Interactions: `errors[]` and error-event fields are not in the wiretypes; `is_error` results show as done; PCM-to-WAV failures are dropped
 - OpenAI: an unknown Chat Completions finish_reason loses its raw value; `refusal` is unread; usage on the error chunk is dropped. Responses: a non-streaming failure drops partial output; a second kept error replaces the first; response and event ids are dropped; no Meta AI capture of a kept error then `[DONE]`
+- Request notices: no adapter sends `tools-dropped` yet, each case waits on a decision for its vendor: Gemini removes its hosted tools beside function tools (2.x, image, Deep Research; a commented sample is at the site), Responses relays skip web search and code interpreter, Bedrock skips code execution, DeepSeek leaves out URL reading where it sends the standard search (next to function tools). A case is wired by passing the dispatch's `notices` into its adapter

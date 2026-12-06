@@ -13,6 +13,7 @@ import type { AixReattachMode } from '~/modules/aix/client/aix.client';
 import type { AutoBlocksHtmlRenderVariant } from '~/modules/blocks/AutoBlocksRenderer';
 import { ModelVendorAnthropic } from '~/modules/llms/vendors/anthropic/anthropic.vendor';
 import { useERCDiffActions } from '~/modules/blocks/enhanced-code/ERCDiffContext';
+import { blocksGutterSx } from '~/modules/blocks/BlocksContainers';
 import { vertexLinksInFragments } from '~/modules/google/vertexai.client';
 
 import { DMessage, DMessageGenerator, DMessageId, DMessagePresentation, DMessageRole, DMessageUserFlag, DMetaReferenceItem, MESSAGE_FLAG_AIX_SKIP, MESSAGE_FLAG_NOTIFY_COMPLETE, MESSAGE_FLAG_STARRED, MESSAGE_FLAG_VND_ANT_CACHE_AUTO, MESSAGE_FLAG_VND_ANT_CACHE_USER, messageFragmentsInFluxId, messageFragmentsReduceText, messageHasUserFlag } from '~/common/stores/chat/chat.message';
@@ -22,6 +23,7 @@ import { TooltipOutlined } from '~/common/components/TooltipOutlined';
 import { adjustContentScaling, themeScalingMap } from '~/common/app.theme';
 import { avatarIconSx, makeMessageAvatarIcon, messageBackground, useMessageAvatarLabel } from '~/common/util/dMessageUtils';
 import { clipboardCopyDOMSelectionOrFallback, copyToClipboard } from '~/common/util/clipboardUtils';
+import { closestTextField } from '~/common/components/dontBlurTextarea';
 import { createTextContentFragment, DMessageFragment, DMessageFragmentId, isContentFragment, isTextContentFragment, reorderFragmentsInSlots, updateFragmentWithEditedText } from '~/common/stores/chat/chat.fragments';
 import { findFirstUserPromptFragment } from '~/common/stores/chat/chat.fragment-order';
 import { resolveMessagePresentation } from '~/common/stores/chat/chat.message.presentation';
@@ -156,6 +158,9 @@ const fragmentsListSx: SxProps = {
   display: 'flex',
   flexDirection: 'column',
   gap: 1.5,     // we give a bit more space between the 'classes' of fragments (in-reply-to, images, content, attachments, etc.)
+
+  // the message hosts its blocks: they line up on the gutter
+  ...blocksGutterSx,
 };
 
 
@@ -586,6 +591,9 @@ export function ChatMessage(props: {
     const blocksElement = blocksRendererRef.current;
     if (!blocksElement || !blocksElement.contains(selectionRange.commonAncestorContainer)) return;
 
+    // not in text being edited, in any mode of the editor (a text area's selection is not a document selection)
+    if (closestTextField(selectionRange.commonAncestorContainer)) return;
+
     const rangeRects = selectionRange.getClientRects();
     if (rangeRects.length <= 0) return;
 
@@ -966,14 +974,14 @@ export function ChatMessage(props: {
 
           {/* (optional) Message date */}
           {(props.showBlocksDate === true && !!(messageUpdated || messageCreated)) && (
-            <Typography level='body-sm' sx={{ mx: 1.5, textAlign: fromAssistant ? 'left' : 'right' }}>
+            <Typography level='body-sm' sx={{ textAlign: fromAssistant ? 'left' : 'right' }}>
               <TimeAgo date={messageUpdated || messageCreated} />
             </Typography>
           )}
 
           {/* (special case) System modified warning */}
           {fromSystem && messageHasBeenEdited && (
-            <Typography level='body-sm' color='warning' sx={{ mt: 1, mx: 1.5, textAlign: 'end' }}>
+            <Typography level='body-sm' color='warning' sx={{ mt: 1, textAlign: 'end' }}>
               modified by user - auto-update disabled
             </Typography>
           )}

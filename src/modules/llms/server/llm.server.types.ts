@@ -93,6 +93,9 @@ const ModelParameterSpec_schema = z.object({
     'llmVndAntWebSearchMaxUses',
     // Bedrock
     'llmVndBedrockAPI',
+    // DeepSeek
+    'llmVndDeepseekReadUrl',
+    'llmVndDeepseekWebSearch',
     // Gemini
     'llmVndGeminiAgentViz',
     'llmVndGeminiAspectRatio',
@@ -153,8 +156,6 @@ export const ModelDescription_schema = z.object({
   benchmark: BenchmarksScores_schema.optional(),
   chatPrice: PricingChatGenerate_schema.optional(),
   hidden: z.boolean().optional(),
-  // parameter initializers for vendor-specific defaults
-  initialTemperature: z.number().nullish(), // vendor-specific initial 'llmTemperature' (e.g. Gemini has 1.0)
 });
 
 
@@ -165,7 +166,6 @@ export type OrtVendorLookupResult = {
   pubDate?: ModelDescriptionSchema['pubDate'];
   interfaces?: ModelDescriptionSchema['interfaces'];
   parameterSpecs?: ModelDescriptionSchema['parameterSpecs'];
-  initialTemperature?: number; // vendor-specific default (e.g. Gemini 1.0); undefined = use global fallback (0.5)
 };
 
 

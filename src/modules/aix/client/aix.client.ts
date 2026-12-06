@@ -7,7 +7,7 @@ import type { Immutable } from '~/common/types/immutable.types';
 import type { MaybePromise } from '~/common/types/useful.types';
 import { AIVndAntInlineFilesPolicy, getVndAntInlineFiles, getVndGeminiVertexLinks } from '~/common/stores/store-ai';
 import { AudioPlayer } from '~/common/util/audio/AudioPlayer';
-import { DLLM, DLLMId, LLM_IF_GEM_Interactions, LLM_IF_HOTFIX_NoTemperature, LLM_IF_OAI_Responses, LLM_IF_Outputs_Audio, LLM_IF_Outputs_Image, LLM_IF_Outputs_NoText, llmResponseTokensEffective } from '~/common/stores/llms/llms.types';
+import { DLLM, DLLMId, LLM_IF_GEM_Interactions, LLM_IF_NoTemperature, LLM_IF_OAI_Responses, LLM_IF_Outputs_Audio, LLM_IF_Outputs_Image, LLM_IF_Outputs_NoText, llmResponseTokensEffective } from '~/common/stores/llms/llms.types';
 import { DMessage, DMessageGenerator, createGeneratorAIX_AutoLabel } from '~/common/stores/chat/chat.message';
 import { type DMessageTerminalOutcome, messageTerminalOutcome } from '~/common/stores/chat/chat.message.outcome';
 import { DMetricsChatGenerate_Lg, DMetricsChatGenerate_Md, metricsChatGenerateLgToMd, metricsComputeChatGenerateCostsMd, } from '~/common/stores/metrics/metrics.chatgenerate';
@@ -86,6 +86,7 @@ export function aixCreateModelFromLLMParameters(
     llmVndAntEffort, llmVndGemEffort, llmVndOaiEffort, llmVndMiscEffort,
     llmVndAntCodeSandbox, llmVndAntInfSpeed, llmVndAntSkills, llmVndAntThinkingBudget, llmVndAntWebDynamic, llmVndAntWebFetch, llmVndAntWebFetchMaxUses, llmVndAntWebSearch, llmVndAntWebSearchMaxUses,
     llmVndBedrockAPI,
+    llmVndDeepseekReadUrl, llmVndDeepseekWebSearch,
     llmVndGeminiAgentViz, llmVndGeminiAspectRatio, llmVndGeminiImageSize, llmVndGeminiCodeExecution, llmVndGeminiComputerUse, llmVndGeminiGoogleSearch, llmVndGeminiMediaResolution, llmVndGeminiThinkingBudget, llmVndGeminiUrlContext,
     // llmVndMoonshotWebSearch,
     llmVndOaiReasoningMode, llmVndOaiRestoreMarkdown, llmVndOaiServiceTier, llmVndOaiVerbosity, llmVndOaiWebSearchContext, llmVndOaiWebSearchGeolocation, llmVndOaiImageGeneration, llmVndOaiCodeInterpreter,
@@ -96,11 +97,7 @@ export function aixCreateModelFromLLMParameters(
 
   // llmRef is absolutely required
   if (!llmRef)
-    throw new Error(`AIX: Error in configuration for model ${debugLlmId} (missing ref, temperature): ${JSON.stringify(llmParameters)}`);
-
-  // llmTemperature is highly recommended, so we display a note if it's missing
-  if (llmTemperature === undefined)
-    console.warn(`[DEV] AIX: Missing temperature for model ${debugLlmId}, using default.`);
+    throw new Error(`AIX: Error in configuration for model ${debugLlmId} (missing ref): ${JSON.stringify(llmParameters)}`);
 
   // Output modalities
   const acceptsOutputs: AixAPI_Model['acceptsOutputs'] = [];
@@ -115,7 +112,7 @@ export function aixCreateModelFromLLMParameters(
   // Client-side late stage model HotFixes
   // [2026-07-09, OpenAI] effort 'none' unlocks temperature on NoTemperature reasoning models (sweep-verified 0..2 on
   // GPT-5.x at reasoning_effort=none); only OpenAI defs combine the hotfix with llmVndOaiEffort, so the bypass is vendor-scoped
-  const hotfixOmitTemperature = llmInterfaces.includes(LLM_IF_HOTFIX_NoTemperature) && llmVndOaiEffort !== 'none';
+  const hotfixOmitTemperature = llmInterfaces.includes(LLM_IF_NoTemperature) && llmVndOaiEffort !== 'none';
 
   // User Geolocation
   let userGeolocation: AixAPI_Model['userGeolocation'] | undefined;
@@ -155,6 +152,10 @@ export function aixCreateModelFromLLMParameters(
 
     // Bedrock
     ...(llmVndBedrockAPI ? { vndBedrockAPI: llmVndBedrockAPI } : {}),
+
+    // DeepSeek
+    ...(llmVndDeepseekReadUrl === 'auto' ? { vndDeepseekReadUrl: llmVndDeepseekReadUrl } : {}),
+    ...(llmVndDeepseekWebSearch === 'auto' ? { vndDeepseekWebSearch: llmVndDeepseekWebSearch } : {}),
 
     // Gemini
     ...(llmVndGeminiInteractions ? { vndGeminiAPI: 'interactions-agent' } : {}),
@@ -229,7 +230,7 @@ export function aixDecorateModelFromGlobals(model: AixAPI_Model, decorations: {
 
 interface AixClientOptions {
   abortSignal: AbortSignal | 'NON_ABORTABLE'; // 'NON_ABORTABLE' is a special case for non-abortable operations
-  throttleParallelThreads?: number; // 0: disable, 1: default throttle (12Hz), 2+ reduce frequency with the square root
+  throttleParallelThreads?: number; // streaming updates: 0 sends every one, 1 paces them (15Hz desktop/12Hz mobile), 2+ slower by the square root - a caller that draws them takes this from aixThrottleUnits()
   llmResponseHint?: 'short'; // the caller expects a short reply (a title, a prompt): the text facade lowers a larger output budget
 
   // [Reattach] Internal hook - set by `aixReattachContent_DMessage_orThrow`. When present, seeds the LL
@@ -445,8 +446,8 @@ interface _AixChatGenerateText_Simple {
  * L2-S - Simpler facade to text-only inputs and text-only outputs - and nothing else. Old-school V1-like API.
  *
  * NOTE: this is a simplified version of the `aixChatGenerateContent_DMessage` function, with text-only inputs and outputs.
- * NOTE: it's missing throttling; there's the chance we could abstract and consolidate the two functions, because they are
- * NOTE: very similar in structure, just the inputs/outputs (and verifiers and transformations) are different.
+ * NOTE: there's the chance we could abstract and consolidate the two functions, because they are very similar in
+ * NOTE: structure, just the inputs/outputs (and verifiers and transformations) are different.
  *
  * Contract - expects ONLY text/text in/out (e.g. no Tools, no upstream Error messages, no Empty messages):
  * - User aborts are thrown as AbortError
@@ -760,9 +761,32 @@ export async function aixChatGenerateContent_DMessage_orThrow<TServiceSettings e
   return { ...dMessage, outcome };
 }
 
+
+/**
+ * The reassembler's signal, routed to the caller. Content goes through the decimator. What comes before it (the model
+ * name as reported, the resume handle, early metrics) goes directly, and only when it changed the generator: inside the
+ * decimator it would set the hold, and the first content would wait for an interval behind it.
+ */
+export function _llRouteUpdates( // exported for its test
+  callerGenerator: AixChatGenerateContent_LL['generator'], // what the caller has already
+  sendDirect: (accumulator: AixChatGenerateContent_LL) => MaybePromise<void>,
+  sendDecimated: (accumulator: AixChatGenerateContent_LL) => MaybePromise<void>,
+): (accumulator: AixChatGenerateContent_LL, contentStarted: boolean) => MaybePromise<void> {
+  let sentGenerator = callerGenerator;
+  return (accumulator, contentStarted) => {
+    // once started, route through the decimator
+    if (contentStarted) return sendDecimated(accumulator);
+    if (accumulator.generator === sentGenerator) return; // nothing new for the caller: a heartbeat, a debug particle
+    // before starting, route directly (resume handle, model name, early metrics, etc.)
+    sentGenerator = accumulator.generator;
+    return sendDirect(accumulator);
+  };
+}
+
 function _llToDMessageGuts({ fragments, generator }: AixChatGenerateContent_LL, dest: AixChatGenerateContent_DMessageGuts) {
   // transfer fragments by reference - safe because the accumulator replaces (never mutates) its arrays
-  // cast: LL enforces ReadonlyArray (no .push on accumulator), DMessage uses mutable arrays - the boundary is here
+  // cast: the LL values are deeply immutable, DMessage uses mutable arrays - the boundary is here, and past it the types
+  // no longer stop a caller from writing into what the accumulator still holds
   dest.fragments = fragments as (DMessageContentFragment | DMessageVoidFragment)[];
 
   // transfer generator by reference - already structurally shared by the reassembler
@@ -885,13 +909,14 @@ export async function aixDeleteUpstreamContent_orThrow(
 /**
  * Streaming accumulator for LL ChatGenerate - the live view during streaming.
  *
- * Structural sharing contract (Zustand-style):
- * - .fragments and .generator are REPLACED with new references on each LL update, never mutated in place
+ * Structural sharing contract (Zustand-style), held by the types: the two values are deeply immutable
+ * - .fragments and .generator are REPLACED with new references on each LL update, never mutated in place: an in-place
+ *   write does not compile, in the reassembler that owns them or in a consumer
  * - Callers receive stable snapshots by reference - safe to forward to stores, do not mutate
  */
 export interface AixChatGenerateContent_LL {
-  fragments: ReadonlyArray<DMessageContentFragment | DMessageVoidFragment>;
-  generator: Readonly<DMessageGenerator>;
+  readonly fragments: Immutable<(DMessageContentFragment | DMessageVoidFragment)[]>;
+  readonly generator: Immutable<DMessageGenerator>;
 }
 
 /**
@@ -957,7 +982,7 @@ async function _aixChatGenerateContent_LL(...args: Parameters<typeof _aixChatGen
  * @param wireStreaming the effective wire-level streaming decision (already collapsed from caller preference + model/hotfix constraints); drives tRPC `streaming` field and downstream dispatch body shape
  * @param initialGenerator generator initial value, which will be updated for every new piece of information received
  * @param abortSignal allows the caller to stop the operation
- * @param throttleParallelThreads allows the caller to limit the number of parallel threads
+ * @param throttleParallelThreads paces the streaming updates to the caller: 0 for every one, N for N views streaming side by side (withDecimator)
  *
  * The output is an accumulator object with the fragments and generator.
  *
@@ -977,7 +1002,7 @@ async function _aixChatGenerateContent_LL_unlocked(
   initialGenerator: DMessageGenerator,
   abortSignal: AbortSignal,
   throttleParallelThreads: number | undefined,
-  // optional streaming callback: not fired until the first piece of content
+  // optional streaming callback: before the first content, fired only when the generator changes
   onGenerateContentUpdate?: (accumulator: AixChatGenerateContent_LL, isDone: boolean) => MaybePromise<void>,
 ): Promise<AixChatGenerateContent_LL_Result> {
 
@@ -1046,7 +1071,11 @@ async function _aixChatGenerateContent_LL_unlocked(
     },
     abortSignal,
   );
-  const accumulator_LL = reassembler.S; // stable ref - readonly, same object throughout
+  const accumulator_LL = reassembler.accumulator; // stable ref - readonly, same object throughout
+
+  // the caller's update while the generation runs: every one but the last (isDone)
+  const onPartialContentUpdate = !onGenerateContentUpdate ? undefined
+    : (accumulator: typeof accumulator_LL) => onGenerateContentUpdate(accumulator, false);
 
 
   // Retry/Reconnect - LL state machine
@@ -1056,21 +1085,13 @@ async function _aixChatGenerateContent_LL_unlocked(
 
   while (true) {
 
-    // fresh decimated callback per iteration (decimator has start/stop lifecycle)
-    const sendContentUpdate = !onGenerateContentUpdate ? undefined : withDecimator(throttleParallelThreads ?? 0, 'aixChatGenerateContent', async (accumulator: AixChatGenerateContent_LL, contentStarted: boolean) => {
-      /**
-       * We want the first caller's update to have actual content.
-       * However note that we won't be sending out the model name very fast this way,
-       * but it's probably what we want because of the ParticleIndicators (VFX!)
-       */
-      if (!contentStarted)
-        return;
-
-      await onGenerateContentUpdate(accumulator, false);
-    });
+    // a fresh decimator per iteration: once disposed, it stays disposed
+    const onDecimatedContentUpdate = !onPartialContentUpdate ? undefined
+      : withDecimator(throttleParallelThreads ?? 0, 'aixChatGenerateContent', onPartialContentUpdate);
 
     // important: update the callback as we recreate the decimator every time
-    reassembler.updateCallback = sendContentUpdate;
+    reassembler.updateCallback = !onPartialContentUpdate || !onDecimatedContentUpdate ? undefined
+      : _llRouteUpdates(accumulator_LL.generator, onPartialContentUpdate, onDecimatedContentUpdate);
 
     try {
 
@@ -1137,8 +1158,8 @@ async function _aixChatGenerateContent_LL_unlocked(
       // [CSF] generators end cleanly on abort (unlike tRPC which throws) - route to catch
       abortSignal.throwIfAborted();
 
-      // stop the deadline decimator before the await, as we're done basically
-      sendContentUpdate?.stop?.();
+      // dispose of the decimator before the await, as we're done basically
+      onDecimatedContentUpdate?.dispose?.();
 
       // synchronize any pending async tasks
       await reassembler.waitForWireComplete();
@@ -1151,8 +1172,8 @@ async function _aixChatGenerateContent_LL_unlocked(
 
     } catch (error: any) {
 
-      // stop the deadline decimator, as we're into error handling mode now
-      sendContentUpdate?.stop?.();
+      // dispose of the decimator, as we're into error handling mode now
+      onDecimatedContentUpdate?.dispose?.();
 
       // drain in-flight processing before any terminal/retry decision (prevents ghost fragments from mid-await particles)
       await reassembler.waitForWireComplete();
@@ -1169,7 +1190,7 @@ async function _aixChatGenerateContent_LL_unlocked(
         // notify UI of our ongoing retry attempt
         try {
           await reassembler.setClientRetrying(shallRetry.strategy, aixIssuePlainText(issue), shallRetry.attemptNumber, 0, shallRetry.delayMs, issue.httpStatus, issue.causeCode);
-          await onGenerateContentUpdate?.(accumulator_LL, false);
+          await onPartialContentUpdate?.(accumulator_LL);
         } catch (_) {
           // ignore notification errors
         }

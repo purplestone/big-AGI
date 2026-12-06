@@ -121,6 +121,10 @@ export async function* executeChatGenerateDispatch(
   if (_d.requestBodyOverride && 'body' in dispatch.request)
     dispatch.request.body = { ...dispatch.request.body, ..._d.requestBodyOverride };
 
+  // What the request leaves out, before any content: an operation retry restores the message to before it, so it shows once
+  for (const notice of dispatch.notices ?? [])
+    chatGenerateTx.appendVoidNotice(notice);
+
   // Companions: attachments that live for this dispatch - lifecycle hooks and 1:1 particle mappers, in order (see ChatGenerateDispatchCompanion)
   const companions = dispatch.companions ?? [];
   try {
@@ -278,10 +282,13 @@ async function* _connectToDispatch(
     if (AIX_SECURITY_ONLY_IN_DEV_BUILDS)
       console.log(`[AIX] ${_d.prettyDialect}: connect failed: ${request.url.split('?')[0]}`);
 
-    // upstream rejections that are user/key/policy issues (401 bad key, 402 billing, 403 region/permission, 404 unknown model, 429 quota) log instead of warn;
+    // upstream rejections that are user/key/policy issues (401 bad key, 402 billing, 403 region/permission, 404 unknown model, 429 quota) or the vendor's capacity (503) log instead of warn;
     // 400/422 and the rest keep warning, as they can signal adapter bugs (malformed requests we generated)
-    const demoteToLog = [401, 402, 403, 404, 429];
-    const isUpstreamUserError = error?.name === 'TRPCFetcherError' && error.category === 'http' && demoteToLog.includes(error.httpStatus);
+    const demoteToLog = [401, 402, 403, 404, 429, 503];
+    // [Anthropic] billing and a conversation over the context window are a 400 too: the user's to fix, told apart by the text
+    const demote400Text = /credit balance is too low|prompt is too long/i;
+    const isUpstreamUserError = error?.name === 'TRPCFetcherError' && error.category === 'http'
+      && (demoteToLog.includes(error.httpStatus) || (error.httpStatus === 400 && demote400Text.test(error.message)));
     const serverLogLevel = _d.consoleLogErrors === 'srv-warn' && isUpstreamUserError ? 'srv-log' : _d.consoleLogErrors;
 
     chatGenerateTx.setDispatchRpcTerminatingIssue(_connectFailureIssue(error, _d), serverLogLevel);
@@ -367,6 +374,27 @@ async function* _consumeDispatchStream(
 
   // Body reader with optional transform (e.g. AWS EventStream binary -> SSE text)
   const dispatchReader = AixDemuxers.applyBodyTransformer(dispatchResponse.body || createEmptyReadableStream(), dispatchBodyTransform).getReader();
+  try {
+    yield* _pumpDispatchStream(dispatchReader, dispatchDemuxerFormat, dispatchParser, intakeAbortSignal, chatGenerateTx, _d, parseContext);
+  } finally {
+    // Release the upstream body, whatever ended the read (the dialect's end, an issue, a retry or continuation signal, the
+    // consumer closing): a vendor that leaves its stream open, or pinging, holds the connection - for good under CSF.
+    // The pump has returned, so this close is never read: no issue, no end reason. An errored body rejects: dropped.
+    dispatchReader.cancel().catch(() => undefined);
+  }
+}
+
+/** The data pump of _consumeDispatchStream, which owns the reader: chunks -> events -> particles, until the stream or the generation ends */
+async function* _pumpDispatchStream(
+  dispatchReader: ReadableStreamDefaultReader<Uint8Array>,
+  dispatchDemuxerFormat: AixDemuxers.StreamDemuxerFormat,
+  dispatchParser: ChatGenerateParseFunction,
+  intakeAbortSignal: AbortSignal,
+  chatGenerateTx: ChatGenerateTransmitter,
+  _d: AixDebugObject,
+  parseContext?: ChatGenerateParseContext,
+): AsyncGenerator<AixWire_Particles.ChatGenerateOp, void> {
+
   const dispatchDecoder = new TextDecoder('utf-8', { fatal: false /* malformed data -> " " (U+FFFD) */ });
   const dispatchDemuxer = AixDemuxers.createStreamDemuxer(dispatchDemuxerFormat);
 
