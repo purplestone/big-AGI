@@ -195,6 +195,7 @@ function ChatPane(props: {
         {isBeamOpen && (
           <ChatBeamWrapper
             beamStore={beamStore}
+            conversationId={conversationId}
             isFocused={isFocused}
             isMobile={isMobile}
             inlineSx={_styles.chatBeamWrapperSx}

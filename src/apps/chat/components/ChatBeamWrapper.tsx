@@ -7,9 +7,11 @@ import CloseFullscreenIcon from '@mui/icons-material/CloseFullscreen';
 import { BeamStoreApi, useBeamStore } from '~/modules/beam/store-beam.hooks';
 import { BeamView } from '~/modules/beam/BeamView';
 
+import type { DConversationId } from '~/common/stores/chat/chat.conversation';
 import { GoodTooltip } from '~/common/components/GoodTooltip';
 import { ScrollToBottom } from '~/common/scroll-to-bottom/ScrollToBottom';
 import { themeZIndexBeamView } from '~/common/app.theme';
+import { useConversationTitle } from '~/common/stores/chat/hooks/useConversationTitle';
 
 
 const beamWrapperStyles = {
@@ -40,6 +42,7 @@ const beamWrapperStyles = {
 
 export function ChatBeamWrapper(props: {
   beamStore: BeamStoreApi,
+  conversationId: DConversationId | null,
   isFocused: boolean,
   isMobile: boolean,
   inlineSx?: SxProps,
@@ -47,6 +50,7 @@ export function ChatBeamWrapper(props: {
 
   // state
   const isMaximized = useBeamStore(props.beamStore, state => state.isMaximized);
+  const { title: conversationTitle } = useConversationTitle(props.conversationId);
 
   const handleUnMaximize = React.useCallback(() => {
     props.beamStore.getState().setIsMaximized(false);
@@ -56,11 +60,12 @@ export function ChatBeamWrapper(props: {
   const beamView = React.useMemo(() => (
     <BeamView
       beamStore={props.beamStore}
+      conversationTitle={conversationTitle ?? undefined}
       isFocused={props.isFocused}
       isMobile={props.isMobile}
       showExplainer
     />
-  ), [props.beamStore, props.isFocused, props.isMobile]);
+  ), [props.beamStore, conversationTitle, props.isFocused, props.isMobile]);
 
   return isMaximized ? (
     <Modal open onClose={handleUnMaximize}>
