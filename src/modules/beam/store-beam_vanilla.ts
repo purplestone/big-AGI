@@ -8,8 +8,11 @@ import { llmsHeuristicGetTopDiverseLlmIds } from '~/common/stores/llms/store-llm
 
 import { BeamConfigSnapshot, useModuleBeamStore } from './store-module-beam';
 import { SCATTER_RAY_DEF } from './beam.config';
+import type { BFusion } from './gather/beam.gather';
 import { createGatherSlice, GatherStoreSlice, reInitGatherStateSlice } from './gather/beam.gather';
-import { createScatterSlice, reInitScatterStateSlice, ScatterStoreSlice } from './scatter/beam.scatter';
+import type { FFactoryId } from './gather/instructions/beam.gather.factories';
+import type { BRay } from './scatter/beam.scatter';
+import { createScatterSlice, rayHasMergeableContent, rayIsScattering, reInitScatterStateSlice, ScatterStoreSlice } from './scatter/beam.scatter';
 
 
 /// Beam Store (vanilla, creator function) ///
@@ -30,6 +33,8 @@ export const createBeamVanillaStore = (): StoreApi<BeamStore> => createVanillaSt
 
 type BeamSuccessCallback = (messageUpdate: Pick<DMessage, 'fragments' | 'generator'>) => void;
 
+export type { BeamSuccessCallback };
+
 interface RootStateSlice {
 
   isOpen: boolean;
@@ -38,6 +43,7 @@ interface RootStateSlice {
   inputHistory: DMessage[] | null;
   inputIssues: string | null;
   inputReady: boolean;
+  destReplaceMessageId: DMessageId | null;
   onSuccessCallback: BeamSuccessCallback | null;
 
 }
@@ -50,14 +56,28 @@ const initRootStateSlice = (): RootStateSlice => ({
   inputHistory: null,
   inputIssues: null,
   inputReady: false,
+  destReplaceMessageId: null,
   onSuccessCallback: null,
 
 });
 
+export interface BeamRestore {
+  isEditMode: boolean;
+  isMaximized: boolean;
+  destReplaceMessageId: DMessageId | null;
+  inputHistory: DMessage[];
+  rays: BRay[];
+  fusions: BFusion[];
+  currentGatherLlmId: DLLMId | null;
+  currentFactoryId: FFactoryId | null;
+  onSuccessCallback: BeamSuccessCallback;
+}
+
 export interface RootStoreSlice extends RootStateSlice {
 
   // lifecycle
-  open: (chatHistory: Readonly<DMessage[]>, initialChatLlmId: DLLMId | null, isEditMode: boolean, callback: BeamSuccessCallback) => void;
+  open: (chatHistory: Readonly<DMessage[]>, initialChatLlmId: DLLMId | null, isEditMode: boolean, destReplaceMessageId: DMessageId | null, callback: BeamSuccessCallback) => void;
+  restore: (restore: BeamRestore) => void;
   terminateKeepingSettings: () => void;
   loadBeamConfig: (preset: BeamConfigSnapshot | null) => void;
 
@@ -73,7 +93,7 @@ const createRootSlice: StateCreator<BeamStore, [], [], RootStoreSlice> = (_set, 
   ...initRootStateSlice(),
 
 
-  open: (chatHistory: Readonly<DMessage[]>, initialChatLlmId: DLLMId | null, isEditMode: boolean, callback: BeamSuccessCallback) => {
+  open: (chatHistory: Readonly<DMessage[]>, initialChatLlmId: DLLMId | null, isEditMode: boolean, destReplaceMessageId: DMessageId | null, callback: BeamSuccessCallback) => {
     const { isOpen: wasAlreadyOpen, terminateKeepingSettings, loadBeamConfig, hadImportedRays, setRayLlmIds, setCurrentGatherLlmId } = _get();
 
     // if already open, preserve the live state (rays, fusions, callback) - re-invocation must never wipe an ongoing beam
@@ -97,6 +117,7 @@ const createRootSlice: StateCreator<BeamStore, [], [], RootStoreSlice> = (_set, 
       inputHistory: isValidHistory ? history : null,
       inputIssues: isValidHistory ? null : 'Invalid conversation history: missing user message',
       inputReady: isValidHistory,
+      destReplaceMessageId,
       onSuccessCallback: callback,
 
       // rays already reset
@@ -123,6 +144,38 @@ const createRootSlice: StateCreator<BeamStore, [], [], RootStoreSlice> = (_set, 
       setRayLlmIds(autoLlmIds);
       setCurrentGatherLlmId(autoLlmIds[0]);
     }
+  },
+
+  restore: (restore: BeamRestore) => {
+    // a beam the user opened while the snapshot was loading wins
+    if (_get().isOpen)
+      return;
+
+    const history = restore.inputHistory;
+    const isValidHistory = history.length >= 1 && history[history.length - 1].role === 'user';
+    const raysReady = restore.rays.filter(ray => rayIsScattering(ray) || rayHasMergeableContent(ray)).length;
+
+    _set({
+      ...initRootStateSlice(),
+      isOpen: true,
+      isEditMode: restore.isEditMode,
+      isMaximized: restore.isMaximized,
+      destReplaceMessageId: restore.destReplaceMessageId,
+      inputHistory: isValidHistory ? [...history] : null,
+      inputIssues: isValidHistory ? null : 'Invalid conversation history: missing user message',
+      inputReady: isValidHistory,
+      onSuccessCallback: restore.onSuccessCallback,
+
+      rays: restore.rays,
+      hadImportedRays: restore.rays.some(ray => ray.imported),
+      isScattering: false,
+      raysReady,
+
+      fusions: restore.fusions,
+      currentGatherLlmId: restore.currentGatherLlmId,
+      currentFactoryId: restore.currentFactoryId,
+      isGatheringAny: false,
+    });
   },
 
   terminateKeepingSettings: () =>

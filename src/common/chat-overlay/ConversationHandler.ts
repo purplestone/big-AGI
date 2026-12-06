@@ -1,6 +1,8 @@
 import type { StoreApi } from 'zustand';
 
-import { BeamStore, createBeamVanillaStore } from '~/modules/beam/store-beam_vanilla';
+import { createBeamVanillaStore } from '~/modules/beam/store-beam_vanilla';
+import type { BeamStore, BeamSuccessCallback } from '~/modules/beam/store-beam_vanilla';
+import { beamSnapshotRestore, beamSnapshotWatch } from '~/modules/beam/beam.snapshots';
 import { autoConversationTitle } from '~/modules/aifn/autotitle/autoTitle';
 import { useModuleBeamStore } from '~/modules/beam/store-module-beam';
 
@@ -44,6 +46,11 @@ export class ConversationHandler {
       if (state.isOpen === prevState.isOpen) return;
       useModuleBeamStore.getState().setBeamOpenForConversation(this.conversationId, state.isOpen);
     });
+
+    // Beam workspace persistence: put back a beam left open across a refresh, then keep the snapshot in step
+    const shallPersist = () => !this.isIncognito();
+    beamSnapshotWatch(this.conversationId, this.beamStore, shallPersist);
+    void beamSnapshotRestore(this.conversationId, this.beamStore, destReplaceMessageId => this._beamSuccessCallback(destReplaceMessageId), shallPersist);
   }
 
 
@@ -250,16 +257,10 @@ export class ConversationHandler {
   getBeamStore = () => this.beamStore;
 
   /**
-   * Opens a beam over the given history
-   *
-   * @param viewHistory The history up to the point where the beam is invoked
-   * @param importMessages If set, any message to import into the beam as pre-set rays
-   * @param destReplaceMessageId If set, the output will replace the message with this id, otherwise it will append to the history
+   * The callback that writes a beam result back to the chat and closes the beam. Rebuilt on restore: it is live state.
    */
-  beamInvoke(viewHistory: Readonly<DMessage[]>, importMessages: DMessage[], destReplaceMessageId: DMessage['id'] | null): void {
-    const { open: beamOpen, importRays: beamImportRays, terminateKeepingSettings } = this.beamStore.getState();
-
-    const onBeamSuccess = (messageUpdate: Pick<DMessage, 'fragments' | 'generator'>) => {
+  private _beamSuccessCallback(destReplaceMessageId: DMessage['id'] | null): BeamSuccessCallback {
+    return (messageUpdate) => {
 
       // set output when going back to the chat
       if (destReplaceMessageId) {
@@ -282,15 +283,26 @@ export class ConversationHandler {
         this.historyStripThinking(0);
 
       // close beam
-      terminateKeepingSettings();
+      this.beamStore.getState().terminateKeepingSettings();
 
-      // auto-title the conversation if enabled (parity with chat-persona flow — fixes #1078)
+      // auto-title the conversation if enabled (parity with chat-persona flow - fixes #1078)
       if (getChatAutoAI().autoTitleChat)
         void autoConversationTitle(this.conversationId, false);
     };
+  }
+
+  /**
+   * Opens a beam over the given history
+   *
+   * @param viewHistory The history up to the point where the beam is invoked
+   * @param importMessages If set, any message to import into the beam as pre-set rays
+   * @param destReplaceMessageId If set, the output will replace the message with this id, otherwise it will append to the history
+   */
+  beamInvoke(viewHistory: Readonly<DMessage[]>, importMessages: DMessage[], destReplaceMessageId: DMessage['id'] | null): void {
+    const { open: beamOpen, importRays: beamImportRays } = this.beamStore.getState();
 
     // the rays share the instruction as rendered at open: a Beam opened after a pause takes a new date, a restart keeps it
-    beamOpen(this.historyWithPersonaInstruction(viewHistory), getChatLLMId(), !!destReplaceMessageId, onBeamSuccess);
+    beamOpen(this.historyWithPersonaInstruction(viewHistory), getChatLLMId(), !!destReplaceMessageId, destReplaceMessageId, this._beamSuccessCallback(destReplaceMessageId));
     importMessages.length && beamImportRays(importMessages, getChatLLMId());
   }
 

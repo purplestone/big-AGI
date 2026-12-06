@@ -21,7 +21,7 @@ function initTestConversation(): DConversation {
 }
 
 function initTestBeamStore(messages: DMessage[], beamStore: BeamStoreApi): BeamStoreApi {
-  beamStore.getState().open(messages, null, false, (content) => alert(content));
+  beamStore.getState().open(messages, null, false, null, (content) => alert(content));
   return beamStore;
 }
 

@@ -3,11 +3,15 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { Alert, Box, Button } from '@mui/joy';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import DownloadIcon from '@mui/icons-material/Download';
 import TelegramIcon from '@mui/icons-material/Telegram';
 
 import { ShortcutKey, useGlobalShortcuts } from '~/common/components/shortcuts/useGlobalShortcuts';
 import { animationEnterScaleUp } from '~/common/util/animUtils';
 import { copyToClipboard } from '~/common/util/clipboardUtils';
+import { downloadBlob } from '~/common/util/downloadUtils';
+import { findLLMOrThrow } from '~/common/stores/llms/store-llms';
+import { getLLMLabel } from '~/common/stores/llms/llms.types';
 import { messageFragmentsReduceText } from '~/common/stores/chat/chat.message';
 import { useUICounter } from '~/common/stores/store-ui';
 
@@ -20,10 +24,13 @@ import { BeamScatterInput } from './scatter/BeamScatterInput';
 import { BeamScatterPane } from './scatter/BeamScatterPane';
 import { BeamStoreApi, useBeamStore } from './store-beam.hooks';
 import { useModuleBeamStore } from './store-module-beam';
+import { rayHasMergeableContent } from './scatter/beam.scatter';
+import type { BRay } from './scatter/beam.scatter';
 
 
 export function BeamView(props: {
   beamStore: BeamStoreApi,
+  conversationTitle?: string,
   isFocused: boolean,
   isMobile: boolean,
   showExplainer?: boolean,
@@ -89,6 +96,24 @@ export function BeamView(props: {
       }
     }
   }, [props.beamStore]);
+
+  const handleDownloadRays = React.useCallback(() => {
+    const files = props.beamStore.getState().rays
+      .filter(rayHasMergeableContent)
+      .map(ray => ({
+        modelName: _rayModelName(ray),
+        text: messageFragmentsReduceText(ray.message.fragments),
+      }))
+      .filter(file => !!file.text.trim());
+    if (!files.length) return;
+
+    const title = _filenamePart(props.conversationTitle || 'Beam');
+    files.forEach((file, index) => {
+      const filename = `${title} - ${_filenamePart(file.modelName)} - ${index + 1}.md`;
+      // stagger the anchors: browsers treat each click as a separate download
+      window.setTimeout(() => downloadBlob(new Blob([file.text], { type: 'text/markdown;charset=utf-8' }), filename), index * 250);
+    });
+  }, [props.beamStore, props.conversationTitle]);
 
   const handleScatterStart = React.useCallback((restart: boolean) => {
     setHasAutoMerged(false);
@@ -205,6 +230,12 @@ export function BeamView(props: {
           }}>
             Copy {raysReady}
           </Button>
+          <Button size='sm' variant='outlined' color='neutral' onClick={handleDownloadRays} endDecorator={<DownloadIcon sx={{ fontSize: 'md' }} />} sx={{
+            backgroundColor: 'background.surface',
+            '&:hover': { backgroundColor: 'background.popup' },
+          }}>
+            Download {raysReady}
+          </Button>
           <Button size='sm' variant='outlined' color='success' onClick={() => handleRaysOperation('use')} endDecorator={<TelegramIcon sx={{ fontSize: 'xl' }} />} sx={{
             justifyContent: 'space-between',
             backgroundColor: 'background.surface',
@@ -243,6 +274,31 @@ export function BeamView(props: {
 
 
   </>;
+}
+
+
+/** The ray's model name, for the download filename: the live LLM label, else what the generator recorded. */
+function _rayModelName(ray: BRay): string {
+  const generator = ray.message.generator;
+  const llmId = ray.rayLlmId ?? (generator?.mgt === 'aix' ? generator.aix.mId : null);
+  if (llmId) {
+    try {
+      return getLLMLabel(findLLMOrThrow(llmId));
+    } catch {
+      // the model is gone from the store: use the name recorded on the message
+    }
+  }
+  return generator?.name || 'model';
+}
+
+/** Filesystem-safe filename part: drop separators and reserved characters, collapse whitespace, cap the length. */
+function _filenamePart(text: string): string {
+  const cleaned = text
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '');
+  return cleaned.slice(0, 80).trim() || 'untitled';
 }
 
 

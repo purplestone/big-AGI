@@ -13,9 +13,10 @@ import { useChatStore } from './store-chats';
 
 /**
  * Allows external systems (Beam, scratch chat, etc.), to protect their DBlob assets from GC without creating circular dependencies.
+ * Collectors may be async (e.g. a persisted Beam snapshot read from IndexedDB).
  */
 const _assetCollectors: AssetCollectorFn[] = [];
-type AssetCollectorFn = () => DBlobAssetId[];
+type AssetCollectorFn = () => DBlobAssetId[] | Promise<DBlobAssetId[]>;
 
 /**
  * Register a callback that returns additional DBlob asset IDs to keep during GC.
@@ -68,9 +69,16 @@ export async function gcChatImageAssets(conversations?: Immutable<DConversation[
   // Bug: Beam images disappeared when regenerating/deleting chat messages while Beam was open, because
   // GC only scanned conversation messages and not the vanilla Beam stores. Registration pattern avoids
   // the circular dependency (chat/ -> chat-overlay/).
-  for (const collector of _assetCollectors)
-    for (const assetId of collector())
-      chatsAssetIDs.add(assetId);
+  for (const collector of _assetCollectors) {
+    try {
+      const collectedIds = await collector();
+      for (const assetId of collectedIds)
+        chatsAssetIDs.add(assetId);
+    } catch (error) {
+      // a broken collector must not abort the GC for the others
+      console.warn('[DEV] gcChatImageAssets: asset collector failed:', error);
+    }
+  }
 
   // sanity check: if no blobs are referenced, do nothing; in case we have a state bug and we don't wipe the db
   if (!chatsAssetIDs.size)
