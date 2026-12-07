@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { Alert, Box, Button } from '@mui/joy';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DownloadIcon from '@mui/icons-material/Download';
+import ForkRightIcon from '@mui/icons-material/ForkRight';
 import TelegramIcon from '@mui/icons-material/Telegram';
 
 import { ShortcutKey, useGlobalShortcuts } from '~/common/components/shortcuts/useGlobalShortcuts';
@@ -31,6 +32,7 @@ import type { BRay } from './scatter/beam.scatter';
 export function BeamView(props: {
   beamStore: BeamStoreApi,
   conversationTitle?: string,
+  onBeamBranch?: () => void,
   isFocused: boolean,
   isMobile: boolean,
   showExplainer?: boolean,
@@ -72,6 +74,7 @@ export function BeamView(props: {
 
   // derived state
   const raysCount = rayIds.length;
+  const onBeamBranch = props.onBeamBranch; // narrowed for the action bar
 
 
   // handlers
@@ -223,7 +226,7 @@ export function BeamView(props: {
 
       {/* Rays Action Bar (2+ ready beams) - sibling of the grid (NOT a grid child); an in-grid spanning element with gridColumn:'1/-1' pins all auto-fit tracks open and leaves dead whitespace when raysCount < tracksCount. Fixes #1073. */}
       {(!isScattering && raysReady >= 2) && (
-        <Box sx={{ display: 'flex', justifyContent: 'center', gap: 2, mx: 'var(--Pad)' }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 2, mx: 'var(--Pad)' }}>
           <Button size='sm' variant='outlined' color='neutral' onClick={() => handleRaysOperation('copy')} endDecorator={<ContentCopyIcon sx={{ fontSize: 'md' }} />} sx={{
             backgroundColor: 'background.surface',
             '&:hover': { backgroundColor: 'background.popup' },
@@ -236,6 +239,14 @@ export function BeamView(props: {
           }}>
             Download {raysReady}
           </Button>
+          {onBeamBranch && (
+            <Button size='sm' variant='outlined' color='neutral' onClick={onBeamBranch} endDecorator={<ForkRightIcon sx={{ fontSize: 'md' }} />} sx={{
+              backgroundColor: 'background.surface',
+              '&:hover': { backgroundColor: 'background.popup' },
+            }}>
+              Branch Beam
+            </Button>
+          )}
           <Button size='sm' variant='outlined' color='success' onClick={() => handleRaysOperation('use')} endDecorator={<TelegramIcon sx={{ fontSize: 'xl' }} />} sx={{
             justifyContent: 'space-between',
             backgroundColor: 'background.surface',

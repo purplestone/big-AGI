@@ -14,6 +14,7 @@ import { createStore, del, get, keys, set } from 'idb-keyval';
 import type { DBlobAssetId } from '~/common/stores/blob/dblobs-portability';
 import type { DConversationId } from '~/common/stores/chat/chat.conversation';
 import { collectFragmentAssetIds, gcRegisterAssetCollector } from '~/common/stores/chat/chat.gc';
+import { duplicateDMessage } from '~/common/stores/chat/chat.message';
 import type { DMessage, DMessageId } from '~/common/stores/chat/chat.message';
 import { useChatStore } from '~/common/stores/chat/store-chats';
 import type { DLLMId } from '~/common/stores/llms/llms.types';
@@ -24,7 +25,7 @@ import type { BFusion } from './gather/beam.gather';
 import type { FFactoryId } from './gather/instructions/beam.gather.factories';
 import type { Instruction } from './gather/instructions/beam.gather.execution';
 import type { BRay } from './scatter/beam.scatter';
-import type { BeamStore, BeamSuccessCallback } from './store-beam_vanilla';
+import type { BeamRestore, BeamStore, BeamSuccessCallback } from './store-beam_vanilla';
 
 
 // configuration
@@ -147,6 +148,50 @@ function _sanitizeSnapshot(snapshot: BeamSnapshot): BeamSnapshot {
       stage: _settleStatus(fusion.stage),
       ...(fusion.outputDMessage ? { outputDMessage: _settleMessage(fusion.outputDMessage) } : {}),
     })),
+  };
+}
+
+/**
+ * An independent, naturally-settled copy of a live beam, for a branched conversation (Branch Beam): the source keeps
+ * running while the clone is idle. Messages are new objects (and ids), so the two workspaces never share state; live
+ * execution fields (controllers, input waits, React nodes) are dropped.
+ */
+export function beamCloneFromStore(state: BeamStore): Omit<BeamRestore, 'onSuccessCallback'> | null {
+  const inputHistory = state.inputHistory;
+  if (!inputHistory?.length)
+    return null; // nothing to restore as a beam
+
+  return {
+    isEditMode: state.isEditMode,
+    isMaximized: state.isMaximized,
+    destReplaceMessageId: state.destReplaceMessageId, // remapped to the branch by the caller
+    inputHistory: [...inputHistory], // shallow array copy: the history is only replaced, never mutated in place
+
+    rays: state.rays.map((ray): BRay => ({
+      rayId: ray.rayId,
+      status: _settleStatus(ray.status),
+      message: duplicateDMessage(ray.message, false),
+      rayLlmId: ray.rayLlmId,
+      ...(ray.scatterIssue ? { scatterIssue: ray.scatterIssue } : {}),
+      userSelected: ray.userSelected,
+      imported: ray.imported,
+      // no genAbortController
+    })),
+
+    fusions: state.fusions.map((fusion): BFusion => ({
+      fusionId: fusion.fusionId,
+      factoryId: fusion.factoryId,
+      instructions: structuredClone(fusion.instructions),
+      llmId: fusion.llmId,
+      stage: _settleStatus(fusion.stage),
+      ...(fusion.fusedInputsCount !== undefined ? { fusedInputsCount: fusion.fusedInputsCount } : {}),
+      ...(fusion.errorText ? { errorText: fusion.errorText } : {}),
+      ...(fusion.outputDMessage ? { outputDMessage: duplicateDMessage(fusion.outputDMessage, false) } : {}),
+      // no inputsWait / fusingAbortController / fusingProgressComponent / fusingInstructionComponent
+    })),
+
+    currentGatherLlmId: state.currentGatherLlmId,
+    currentFactoryId: state.currentFactoryId,
   };
 }
 

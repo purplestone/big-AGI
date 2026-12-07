@@ -1,7 +1,7 @@
 import type { StoreApi } from 'zustand';
 
 import { createBeamVanillaStore } from '~/modules/beam/store-beam_vanilla';
-import type { BeamStore, BeamSuccessCallback } from '~/modules/beam/store-beam_vanilla';
+import type { BeamRestore, BeamStore, BeamSuccessCallback } from '~/modules/beam/store-beam_vanilla';
 import { beamSnapshotRestore, beamSnapshotWatch } from '~/modules/beam/beam.snapshots';
 import { autoConversationTitle } from '~/modules/aifn/autotitle/autoTitle';
 import { useModuleBeamStore } from '~/modules/beam/store-module-beam';
@@ -255,6 +255,18 @@ export class ConversationHandler {
   // Beam
 
   getBeamStore = () => this.beamStore;
+
+  /**
+   * Puts a branched copy of another conversation's beam into this conversation, idle. The success callback is rebuilt
+   * for THIS conversation; the constructor's async snapshot restore backs off because isOpen is set.
+   * Returns false if a live beam won the race.
+   */
+  beamCloneFrom(clone: Omit<BeamRestore, 'onSuccessCallback'>): boolean {
+    if (this.beamStore.getState().isOpen)
+      return false;
+    this.beamStore.getState().restore({ ...clone, onSuccessCallback: this._beamSuccessCallback(clone.destReplaceMessageId) });
+    return true;
+  }
 
   /**
    * The callback that writes a beam result back to the chat and closes the beam. Rebuilt on restore: it is live state.

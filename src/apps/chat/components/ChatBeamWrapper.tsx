@@ -43,6 +43,7 @@ const beamWrapperStyles = {
 export function ChatBeamWrapper(props: {
   beamStore: BeamStoreApi,
   conversationId: DConversationId | null,
+  onBeamBranch?: () => void,
   isFocused: boolean,
   isMobile: boolean,
   inlineSx?: SxProps,
@@ -61,11 +62,12 @@ export function ChatBeamWrapper(props: {
     <BeamView
       beamStore={props.beamStore}
       conversationTitle={conversationTitle ?? undefined}
+      onBeamBranch={props.onBeamBranch}
       isFocused={props.isFocused}
       isMobile={props.isMobile}
       showExplainer
     />
-  ), [props.beamStore, conversationTitle, props.isFocused, props.isMobile]);
+  ), [props.beamStore, conversationTitle, props.onBeamBranch, props.isFocused, props.isMobile]);
 
   return isMaximized ? (
     <Modal open onClose={handleUnMaximize}>

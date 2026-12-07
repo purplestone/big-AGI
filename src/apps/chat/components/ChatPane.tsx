@@ -74,6 +74,7 @@ function ChatPane(props: {
   isMessageSelectionMode: boolean,
   setIsMessageSelectionMode: (isMessageSelectionMode: boolean) => void,
   onConversationBranch: (conversationId: DConversationId, messageId: string, addSplitPane: boolean) => void,
+  onBeamBranch: (conversationId: DConversationId) => void,
   onConversationDelete: (conversationIds: DConversationId[], bypassConfirmation: boolean) => void,
   onConversationExecuteHistory: (conversationId: DConversationId) => Promise<void>,
   onConversationNew: (forceNoRecycle: boolean, isIncognito: boolean) => void,
@@ -82,6 +83,7 @@ function ChatPane(props: {
 }) {
 
   const { paneId, paneIdx, panesCount, conversationId, isFocused, isMobile } = props;
+  const { onBeamBranch } = props;
 
   // external state
   const theme = useTheme();
@@ -109,6 +111,12 @@ function ChatPane(props: {
     if (panesCount === 2)
       chatPanesActions().removePane(paneIdx);
   }, [paneIdx, panesCount]);
+
+  // Branch Beam: focus this pane first, so the branched conversation opens here (not in a previously focused pane)
+  const handleBeamBranch = React.useCallback(() => {
+    chatPanesActions().setFocusedPaneIndex(paneIdx);
+    conversationId && onBeamBranch(conversationId);
+  }, [paneIdx, conversationId, onBeamBranch]);
 
 
   const _keyAndId = `chat-pane-${paneId}`;
@@ -196,6 +204,7 @@ function ChatPane(props: {
           <ChatBeamWrapper
             beamStore={beamStore}
             conversationId={conversationId}
+            onBeamBranch={isIncognito ? undefined : handleBeamBranch}
             isFocused={isFocused}
             isMobile={isMobile}
             inlineSx={_styles.chatBeamWrapperSx}

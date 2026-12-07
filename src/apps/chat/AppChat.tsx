@@ -10,6 +10,7 @@ import { downloadSingleChat } from '~/modules/trade/trade.client';
 import { tradeFilesPick } from '~/modules/trade/trade.files';
 import { imaginePromptFromTextOrThrow } from '~/modules/aifn/imagine/imaginePromptFromText';
 import { useCapabilityTextToImage } from '~/modules/t2i/t2i.client';
+import { beamCloneFromStore } from '~/modules/beam/beam.snapshots';
 
 import { conversationTitle, DConversation, DConversationId } from '~/common/stores/chat/chat.conversation';
 import type { OptimaBarControlMethods } from '~/common/layout/optima/bar/OptimaBarDropdown';
@@ -350,6 +351,37 @@ export function AppChat() {
     return branchedConversationId;
   }, [handleOpenConversationInFocusedPane, handleOpenConversationInSplitPane, isMultiAddable, showFocusedChatTitle]);
 
+  // Branch Beam: branch the conversation and put the same beam workspace into the new conversation, idle
+  const handleBeamBranch = React.useCallback((srcConversationId: DConversationId): void => {
+    const sourceConversation = getConversation(srcConversationId);
+    if (sourceConversation?._isIncognito) return; // never branch private content into a persisted chat
+
+    const sourceBeam = ConversationsManager.getHandler(srcConversationId).getBeamStore().getState();
+    if (!sourceBeam.isOpen) return;
+
+    const clone = beamCloneFromStore(sourceBeam);
+    if (!clone) return;
+
+    // branchConversation copies the messages in order: remap the replace target by index
+    const destIndex = sourceBeam.destReplaceMessageId
+      ? (sourceConversation?.messages ?? []).findIndex(message => message.id === sourceBeam.destReplaceMessageId)
+      : -1;
+
+    const branchedConversationId = handleConversationBranchAndFocus(srcConversationId, null, false);
+    if (!branchedConversationId) return;
+
+    const branchedDestMessageId = destIndex >= 0
+      ? getConversation(branchedConversationId)?.messages[destIndex]?.id ?? null
+      : null;
+
+    // synchronous, before the new pane renders: its async snapshot restore backs off on isOpen
+    ConversationsManager.getHandler(branchedConversationId).beamCloneFrom({
+      ...clone,
+      destReplaceMessageId: branchedDestMessageId,
+      isEditMode: !!branchedDestMessageId,
+    });
+  }, [handleConversationBranchAndFocus]);
+
   const handleConversationFlatten = React.useCallback((conversationId: DConversationId) => setFlattenConversationId(conversationId), []);
 
   const handleConversationReset = React.useCallback(async (conversationId: DConversationId) => {
@@ -547,6 +579,7 @@ export function AppChat() {
           isMessageSelectionMode={isMessageSelectionMode}
           setIsMessageSelectionMode={setIsMessageSelectionMode}
           onConversationBranch={handleConversationBranchAndFocus}
+          onBeamBranch={handleBeamBranch}
           onConversationDelete={handleDeleteConversations}
           onConversationExecuteHistory={handleConversationExecuteHistory}
           onConversationNew={handleConversationNewInFocusedPane}
