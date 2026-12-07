@@ -50,7 +50,7 @@ const desktopGatherPaneSx: SxProps = {
   ...gatherPaneSx,
 
   // [desktop] keep visible at the bottom
-  position: 'sticky',
+  // position: 'sticky',
   bottom: 0,
   top: 0,
 };

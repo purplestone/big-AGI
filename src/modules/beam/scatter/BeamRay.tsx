@@ -53,14 +53,8 @@ import { useMessageAvatarLabel } from '~/common/util/dMessageUtils';
 export const rayControlsSx: SxProps = {
   // layout
   display: 'flex', alignItems: 'center', gap: 1,
-};
-
-export const rayControlsMobileSx: SxProps = {
-  ...rayControlsSx,
-
   // anchor top
-  position: 'sticky', top: 0, bottom: 64,
-
+  position: 'sticky', top: 0, 
   // looks (absorb parent padding, and overwrite with color and zIndex to stay on top)
   zIndex: 2, // because 'Chip' component have a zIndex of 1 in the inner label
   backgroundColor: 'inherit',
@@ -68,6 +62,13 @@ export const rayControlsMobileSx: SxProps = {
   px: 'var(--Card-padding)',
   my: -1,
   py: 1,
+};
+
+export const rayControlsMobileSx: SxProps = {
+  ...rayControlsSx,
+
+  bottom: 64,
+
 };
 
 const RayControlsMemo = React.memo(RayControls);

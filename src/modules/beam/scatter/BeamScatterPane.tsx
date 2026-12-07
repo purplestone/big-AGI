@@ -37,7 +37,7 @@ const desktopScatterPaneSx: SxProps = {
   ...scatterPaneSx,
 
   // the fact that this works, means we got the CSS and layout right
-  position: 'sticky',
+  // position: 'sticky',
   top: 0,
 };
 
