@@ -9,6 +9,7 @@ export const T2I_CONTEXT_NAMES = [
   'chat-draw-command', // Draw command in chat
   'draw-app-queue',  // Draw/Imagine app background queue
   'image-regenerate', // Regenerate existing image in message
+  'image-task', // An image task on a stored image (T2IImageTask)
   'settings-engine-test', // The engine Test in Settings
 ] as const;
 
@@ -25,6 +26,13 @@ export interface T2iGenerateOptions {
   /** Abort signal for cancellation */
   abortSignal?: AbortSignal;
 }
+
+
+// Image tasks: what an engine can do to one stored image, returning a new one. Not a generation: no prompt, no count,
+// none of the engine's settings. A vendor lists the tasks it offers for an image, each with its menu label
+// (IT2IVendor.imageTasks). `task` is the kind: a new kind makes this a union by it.
+
+export type T2IImageTask = { label: string, task: 'upscale', imageSize: '2K' | '4K' | '8K' };
 
 
 // --- Data Types for persisted Engine setups ---
@@ -89,9 +97,10 @@ export interface DT2IProfileGPTImage {
  * aspect ratio / size support come from the Gemini model definitions. Unsupported picks are dropped per request.
  */
 export interface DT2IProfileGemini {
-  model?: string; // vendor model id (e.g. 'models/gemini-nano-banana-2.1'); Auto = the service's first image model
+  model?: string; // vendor model id (e.g. 'models/gemini-nano-banana-3'); Auto = the service's first image model
   aspectRatio?: GeminiImageAspectRatio; // Auto = the model decides
   imageSize?: GeminiImageSize;           // Auto = the model default (1K)
+  background?: GeminiImageBackground;    // Auto = the model decides; 'transparent' returns a PNG with alpha
 }
 
 export interface DT2IProfileOpenRouter {
@@ -106,6 +115,7 @@ export interface DT2IProfileLocalAI {
 
 export type GeminiImageAspectRatio = DModelParameterValue<'llmVndGeminiAspectRatio'>;
 export type GeminiImageSize = DModelParameterValue<'llmVndGeminiImageSize'>;
+export type GeminiImageBackground = 'transparent' | 'opaque'; // an image engine setting only: in chat, the prompt asks for it
 
 
 // GPT Image family - DALL·E 2/3 left the OpenAI API on 2026-05-12 (Azure and OpenRouter too)

@@ -699,6 +699,8 @@ describe('all captures: invariants', () => {
 
   test('the answer text the vendor sent reaches the client', { skip }, () => overCaptures(except(GEMINI_2X_EARLY_STOP), answerArrives));
 
+  test('the answer text is delivered exactly as sent, with nothing inserted', { skip }, () => overCaptures(except(GEMINI_2X_EARLY_STOP), answerIsExact));
+
   test('the reasoning text the vendor sent reaches the client', { skip }, () => overCaptures(all, g => {
     const sent = squash(g.payloads.map(payload => g.vendor.reasoningText(payload, g.streaming)).join(''));
     const received = squash(g.particles.filter(isPart('tr_')).map(op => op._t).join(''));
@@ -725,10 +727,6 @@ describe('all captures: invariants', () => {
   test('the token totals reported are the vendor\'s', { skip }, () => overCaptures(except(GEMINI_2X_EARLY_STOP, OPENROUTER_USAGE_AFTER_ERROR, TOKENS_NOT_COMPARED), tokenTotalsAreTheVendors));
 
   // known exceptions to the rules above
-
-  test('the answer text is delivered exactly as sent, with nothing inserted', { skip }, unlessNotYet(
-    'AIX-ingestion.md P1: the Anthropic parser inserts a blank line after a hosted or tool block',
-    () => overCaptures(except(GEMINI_2X_EARLY_STOP), answerIsExact)));
 
   test('Gemini 2.x streams with code execution deliver the whole answer and its usage', { skip: missing(...GEMINI_2X_EARLY_STOP) }, unlessNotYet(
     'the first of the intermediate STOPs ends the generation: the rest of the answer and the final usage are dropped (2.5 Flash Lite delivers none of its 77 characters)',
@@ -1976,6 +1974,31 @@ describe('OpenAI-compatible Chat Completions', () => {
   const finishing = (finish_reason: string) =>
     sse([chunk({ role: 'assistant', content: 'Partial' }, null), chunk({ content: '' }, finish_reason)]) + 'data: [DONE]\n\n';
 
+  const storedShape = (fragments: readonly DMessageFragment[]) => fragments.map(fragment =>
+    fragment.ft !== 'content' ? fragment.ft
+      : fragment.part.pt === 'text' ? `text:${fragment.part.text}`
+        : fragment.part.pt === 'tool_invocation' && fragment.part.invocation.type === 'function_call' ? `call:${fragment.part.invocation.name}(${fragment.part.invocation.args})`
+          : fragment.part.pt);
+
+  test('[Alibaba, Baseten, Fireworks] empty deltas between a tool call and its arguments send nothing: the arguments are stored whole', async () => {
+    const toolCall = (index: number, more: object) => ({ tool_calls: [{ index, ...more }] });
+    const stream = sse([
+      chunk({ role: 'assistant', content: 'Checking.' }, null),
+      chunk(toolCall(0, { id: 'call_a', type: 'function', function: { name: 'get_weather', arguments: '' } }), null),
+      chunk({ content: '' }, null),
+      chunk({ reasoning_content: '' }, null),
+      chunk(toolCall(0, { function: { arguments: '{"city": ' } }), null),
+      chunk({ content: '', reasoning_content: '' }, null),
+      chunk(toolCall(0, { function: { arguments: '"Tokyo"}' } }), null),
+      chunk({ content: '' }, 'tool_calls'),
+    ]) + 'data: [DONE]\n\n';
+    const { particles } = await replay([stream], true, () => createOpenAIChatCompletionsChunkParser());
+    const { fragments, outcome } = await storeGeneration(particles);
+
+    assert.deepEqual(storedShape(fragments), ['text:Checking.', 'call:get_weather({"city": "Tokyo"})']);
+    assert.equal(outcome, 'completed');
+  });
+
   test('finish_reason content_filter is explained once, by the filter, with the vendor\'s finish reason', async () => {
     const { particles } = await replay([finishing('content_filter')], true, () => createOpenAIChatCompletionsChunkParser());
 
@@ -2072,6 +2095,30 @@ describe('Bedrock Converse', () => {
     event('contentBlockDelta', { contentBlockIndex: 0, delta: { text: 'The first half' } }),
   ];
   const USAGE = event('metadata', { usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 }, metrics: { latencyMs: 100 } });
+
+  // in development such a kind fails the parse (see the top of this file): the row after this one
+  test('a delta or a block of a kind that is not listed is skipped in production: the text around it arrives, the reply completes', async () => {
+    const stream = await demuxed([
+      ...START_AND_TEXT,
+      event('contentBlockDelta', { contentBlockIndex: 0, delta: { citation: { title: 'A page', sourceContent: [{ text: 'half' }] } } }),
+      event('contentBlockDelta', { contentBlockIndex: 0, delta: { text: ' and the second.' } }),
+      event('contentBlockStop', { contentBlockIndex: 0 }),
+      event('messageStop', { stopReason: 'end_turn' }),
+      USAGE,
+    ]);
+    const body = JSON.stringify({
+      output: { message: { role: 'assistant', content: [{ text: 'The first half and the second.' }, { guardContent: { text: { text: 'checked' } } }] } },
+      stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 },
+    });
+
+    for (const [response, streaming, createParser] of [[stream, true, createBedrockConverseStreamParser], [body, false, createBedrockConverseParserNS]] as const) {
+      Object.assign(process.env, { NODE_ENV: 'production' });
+      const { particles } = await replay([response], streaming, createParser).finally(() => Object.assign(process.env, { NODE_ENV: 'development' }));
+      assert.equal(particles.filter(isText).map(op => op.t).join(''), 'The first half and the second.');
+      assert.deepEqual(issueTexts(particles), []);
+      assert.equal(theEnd(particles).tokenStopReason, 'ok');
+    }
+  });
 
   test('an exception frame fails the reply in the vendor\'s words, its type as the code, and keeps what came before', async () => {
     const exception = awsFrame({ ':exception-type': 'modelStreamErrorException', ':content-type': 'application/json', ':message-type': 'exception' },

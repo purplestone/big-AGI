@@ -7,14 +7,16 @@ import { geminiAccess } from '~/modules/llms/server/gemini/gemini.access';
 import { geminiSafetySettings } from '~/modules/aix/server/dispatch/chatGenerate/adapters/gemini.generateContent';
 import { heartbeatsWhileAwaiting } from '~/modules/aix/server/dispatch/heartbeatsWhileAwaiting';
 
-import { convert_Base64_To_UInt8Array, getImageInformationFromBytes } from '~/common/util/blobUtils';
-
 import type { T2ICreateImageAsyncStreamOp, T2IWire_ImageGenerate_Gemini } from './imageGenerate.wiretypes';
+import { imageGenerateImageInfo } from './imageGenerate.imageInfo';
 
 
 /**
  * One Nano Banana image per call: generateContent with the reference images (if any) before the prompt.
  * Thought images (drafts, emitted at thinking 'high') are skipped; the model's text becomes the alt text.
+ *
+ * With the upscale task (Nano Banana 3) the one reference image goes alone, as the API 400s on a text part, and comes
+ * back at imageSize, with no text. Measured 2026-12-09: 2K in 13 s, 4K in 17 s (11 MB), 8K in 38 s (41 MB).
  */
 export async function* imageGenerateGemini(input: T2IWire_ImageGenerate_Gemini, signal: AbortSignal | undefined): AsyncGenerator<T2ICreateImageAsyncStreamOp> {
   const { access, generationConfig: config, editConfig } = input;
@@ -28,16 +30,18 @@ export async function* imageGenerateGemini(input: T2IWire_ImageGenerate_Gemini, 
       role: 'user',
       parts: [
         ...(editConfig?.inputImages ?? []).map(image => GeminiWire_ContentParts.InlineDataPart(image.mimeType, image.base64)),
-        GeminiWire_ContentParts.TextPart(config.prompt),
+        ...(config.task ? [] : [GeminiWire_ContentParts.TextPart(config.prompt)]),
       ],
     }],
     safetySettings: geminiSafetySettings(access.minSafetyLevel),
     generationConfig: {
-      responseModalities: ['TEXT', 'IMAGE'],
-      ...((config.aspectRatio || config.imageSize) && {
+      responseModalities: config.task ? ['IMAGE'] : ['TEXT', 'IMAGE'],
+      ...((config.aspectRatio || config.imageSize || config.background || config.task) && {
         imageConfig: {
           ...(config.aspectRatio && { aspectRatio: config.aspectRatio }),
           ...(config.imageSize && { imageSize: config.imageSize }),
+          ...(config.background && { background: config.background === 'transparent' ? 'TRANSPARENT' as const : 'OPAQUE' as const }),
+          ...(config.task && { task: 'UPSCALE' as const }),
         },
       }),
     },
@@ -67,13 +71,7 @@ export async function* imageGenerateGemini(input: T2IWire_ImageGenerate_Gemini, 
     if (!('inlineData' in part) || part.thought || !part.inlineData.mimeType.startsWith('image/'))
       continue;
 
-    let { mimeType } = part.inlineData;
-    let width = 0, height = 0;
-    try {
-      ({ mimeType, width, height } = getImageInformationFromBytes(convert_Base64_To_UInt8Array(part.inlineData.data, 't2i.images.gemini').buffer));
-    } catch (error) {
-      console.warn(`t2i.images.gemini: could not sniff image (${mimeType})`, error);
-    }
+    const { mimeType, width, height } = imageGenerateImageInfo(part.inlineData.data, part.inlineData.mimeType, 't2i.images.gemini');
 
     // -> createImage
     imageCount++;
@@ -92,6 +90,8 @@ export async function* imageGenerateGemini(input: T2IWire_ImageGenerate_Gemini, 
           model: config.model,
           ...(config.aspectRatio && { aspectRatio: config.aspectRatio }),
           ...(config.imageSize && { imageSize: config.imageSize }),
+          ...(config.background && { background: config.background }),
+          ...(config.task && { task: config.task }),
         },
         generatedAt: new Date().toISOString(),
       },
