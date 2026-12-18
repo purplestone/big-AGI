@@ -9,6 +9,7 @@ import TelegramIcon from '@mui/icons-material/Telegram';
 
 import { ShortcutKey, useGlobalShortcuts } from '~/common/components/shortcuts/useGlobalShortcuts';
 import { animationEnterScaleUp } from '~/common/util/animUtils';
+import { applyAIBlockStripToFragments } from '~/common/stores/chat/apply/history.apply.ai-block-policies';
 import { copyToClipboard } from '~/common/util/clipboardUtils';
 import { downloadBlob } from '~/common/util/downloadUtils';
 import { findLLMOrThrow } from '~/common/stores/llms/store-llms';
@@ -85,7 +86,14 @@ export function BeamView(props: {
 
   const handleRaysOperation = React.useCallback((operation: 'copy' | 'use') => {
     const { rays, onSuccessCallback } = props.beamStore.getState();
-    const allFragments = rays.flatMap(ray => ray.message.fragments);
+
+    // Use Ray[]: cross-stitching multiple rays' (potentially different-model) reasoning contexts is incoherent - #1112
+    const isMultiRay = rays.length > 1;
+    const allFragments = rays.flatMap(ray => {
+      const fragments = ray.message.fragments;
+      return isMultiRay ? applyAIBlockStripToFragments(fragments, { dropReasoningContinuity: true }) : fragments;
+    });
+
     if (allFragments.length) {
       switch (operation) {
         case 'copy':
