@@ -16,8 +16,11 @@ Dev servers may already run on ports 3xxx, started by the user or other agents: 
 The app is single-instance per browser and origin (`src/common/providers/single-tab/`): in browser automation, open a given dev server in one tab only. A second tab gets a `Transfer Here` screen instead of the app, and transferring wipes the first tab.
 
 ```bash
+# First, after every branch switch and in a new worktree: `main` and `dev` have different packages, and the wrong set makes tsc and the tests fail with false 'Cannot find module' errors
+npm install
+
 # Validate - safe while a dev server runs, and far quicker than `next build` for the same checks
-npm run tscheck && npm run lint  # includes npm install
+npm run tscheck && npm run lint  # tscheck includes npm install
 
 # Full build - slow, only when suspecting runtime/bundle issues
 npm run build  # compile+lint+types, stops at the first type-error file; tsc shows all at once
@@ -87,6 +90,10 @@ Local-first, all Zustand in memory. Global stores `persist` to localStorage (dis
 - Cost to change, highest first: persisted data (on every user's disk, synced, no central migration: a format break is forever), then interfaces and coupling, then user habits (add or reshape, rarely remove), then UI, free to change
 - Before a change in the upper tiers: list the options, pick the one later work extends rather than changes (new field, variant, module; never reinterpret an existing one), state choice and alternatives in the reply, keep going
 - Precedent is not proof here: the code is mixed quality, so model on its well-made parts, not the nearest convention
+
+#### Large features planning
+- When scoring options and choices, include ROI for the user, risk of the change, cost of maintenance, review time (lower is better), consistency with best practices in the codebase, and present in a table
+- Rank and sequence architecture and options to minimize risk and review time, and try different branches and go by exclusion sometimes to find the best path 
 
 #### UI & Icons
 - Prefer `@mui/icons-material` icons already imported elsewhere in the app over new ones (keeps the bundle lean); new icons only for genuinely novel functionality
